@@ -9,7 +9,8 @@ class OrderService {
   /**
    * Creates a customer order inside an ACID database transaction.
    */
-  async createOrder({ customer_name, phone_number, address, vendor_id, items, remarks = '' }) {
+  async createOrder({ customer_name, phone_number, address, vendor_id, items, remarks = '', coupon_code = null }) {
+    const { couponService } = require('./couponService');
     const orderResult = await withTransaction(async (txQuery) => {
       // 1. Verify Vendor exists and is ACTIVE
       const vendorRes = await txQuery(`SELECT vendor_id, status, store_name FROM vendors WHERE vendor_id = ?`, [vendor_id]);
@@ -98,6 +99,31 @@ class OrderService {
         await txQuery(`UPDATE users SET name = COALESCE(NULLIF(?, ''), name), address = COALESCE(NULLIF(?, ''), address) WHERE user_id = ?`, [customer_name, address, user_id]).catch(() => {});
       }
 
+      // 5b. Validate coupon atomically if provided
+      const hasCoupon = coupon_code !== undefined && coupon_code !== null && String(coupon_code).trim() !== '';
+      let couponValidation = null;
+      let discountAmount = 0;
+      let appliedCouponId = null;
+      let appliedCouponCode = null;
+      let finalTotalAmount = Math.round(computedTotalAmount * 100) / 100;
+
+      if (hasCoupon) {
+        couponValidation = await couponService.validateCouponForOrder({
+          couponCode: coupon_code,
+          orderAmount: finalTotalAmount,
+          deliveryCharge: 0,
+          userId: user_id,
+          customerPhone: phone_number,
+          vendorId: vendor_id,
+          txQuery,
+          forUpdate: true
+        });
+        appliedCouponId = couponValidation.coupon_id;
+        appliedCouponCode = couponValidation.coupon_code;
+        discountAmount = couponValidation.discount_amount;
+        finalTotalAmount = couponValidation.final_payable_amount;
+      }
+
       // 6. Atomically deduct item stock & prevent negative stock race conditions
       for (const lineItem of verifiedLineItems) {
         const stockUpdate = await txQuery(
@@ -112,15 +138,21 @@ class OrderService {
 
       // 7. Insert Order Record with Authoritative Server-Calculated Total
       const orderRes = await txQuery(
-        `INSERT INTO orders (vendor_id, user_id, customer_name, customer_phone, delivery_address, status, total_amount, remarks) VALUES (?, ?, ?, ?, ?, 'PLACED', ?, ?)`,
-        [vendor_id, user_id, customer_name, phone_number, address, computedTotalAmount, String(remarks || '').trim()]
-      ).catch(async () => {
-        return txQuery(
-          `INSERT INTO orders (vendor_id, user_id, customer_name, customer_phone, delivery_address, status, total_amount) VALUES (?, ?, ?, ?, ?, 'PLACED', ?)`,
-          [vendor_id, user_id, customer_name, phone_number, address, computedTotalAmount]
-        );
-      });
+        `INSERT INTO orders (vendor_id, user_id, customer_name, customer_phone, delivery_address, status, subtotal_amount, delivery_charge, coupon_id, coupon_code, discount_amount, total_amount, remarks)
+         VALUES (?, ?, ?, ?, ?, 'PLACED', ?, 0.00, ?, ?, ?, ?, ?)`,
+        [vendor_id, user_id, customer_name, phone_number, address, Math.round(computedTotalAmount * 100) / 100, appliedCouponId, appliedCouponCode, discountAmount, finalTotalAmount, String(remarks || '').trim()]
+      );
       const order_id = orderRes.insertId;
+
+      if (hasCoupon && couponValidation) {
+        await couponService.commitCouponRedemptionTx(txQuery, {
+          validationResult: couponValidation,
+          orderId: order_id,
+          vendorId: vendor_id,
+          userId: user_id,
+          customerPhone: phone_number
+        });
+      }
 
       // 8. Insert Order Line Items
       for (const lineItem of verifiedLineItems) {
@@ -135,7 +167,7 @@ class OrderService {
       notificationService.notifyVendorNewOrder({
         vendor_id,
         order_id,
-        total_amount: computedTotalAmount,
+        total_amount: finalTotalAmount,
         customer_name,
         items_count: verifiedLineItems.length,
         items: verifiedLineItems,
@@ -145,7 +177,10 @@ class OrderService {
 
       return {
         order_id,
-        total_amount: computedTotalAmount,
+        subtotal_amount: Math.round(computedTotalAmount * 100) / 100,
+        coupon_code: appliedCouponCode,
+        discount_amount: discountAmount,
+        total_amount: finalTotalAmount,
         status: 'PLACED',
         store_name: vendorRes.rows[0]?.store_name || 'Merchant Store',
         items: verifiedLineItems

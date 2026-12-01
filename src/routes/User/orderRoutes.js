@@ -5,6 +5,8 @@ const cartController = require('../../controllers/User/cartController');
 const { authenticateToken, requireRole, requireUser, requireUserOwner, requireVendorOwner, requireAuth } = require('../../middleware/auth');
 const { validateRequest } = require('../../middleware/validate');
 const { cartAddSchema, createOrderSchema, updateOrderStatusSchema } = require('../../schemas/orderSchema');
+const couponController = require('../../controllers/Admin/couponController');
+const { validateCouponSchema } = require('../../schemas/couponSchema');
 
 // Guard: Only vendors and administrators can alter order progress pipeline
 const requireVendorOrAdmin = requireRole('vendor', 'merchant', 'admin', 'super_admin', 'superadmin', 'sub_admin');
@@ -31,6 +33,10 @@ router.get(['/cart', '/cart/items'], authenticateToken, requireUser, cartControl
 // Validate Cart Stock & Availability before checkout (Public / Cart Check)
 router.post('/check-stock', ordersController.validateCartStock);
 router.post('/validate-cart', ordersController.validateCartStock);
+
+// Customer Coupon Validation & Available Order Coupons
+router.get('/coupons', authenticateToken, couponController.listAvailableCustomerCoupons);
+router.post(['/validate-coupon', '/coupon/validate', '/apply-coupon'], authenticateToken, validateRequest(validateCouponSchema), couponController.validateOrderCoupon);
 
 // Payment Eligibility Check (Public / Resident Checkout)
 router.get('/payment-eligibility', ordersController.getPaymentEligibility);

@@ -49,6 +49,10 @@ function normalizeOrderPayload(data = {}) {
   if (normalized.delivery_instructions !== undefined && normalized.remarks === undefined) normalized.remarks = normalized.delivery_instructions;
   if (normalized.order_notes !== undefined && normalized.remarks === undefined) normalized.remarks = normalized.order_notes;
 
+  if (normalized.couponCode !== undefined && normalized.coupon_code === undefined) normalized.coupon_code = normalized.couponCode;
+  if (normalized.promo_code !== undefined && normalized.coupon_code === undefined) normalized.coupon_code = normalized.promo_code;
+  if (normalized.promoCode !== undefined && normalized.coupon_code === undefined) normalized.coupon_code = normalized.promoCode;
+
   if (Array.isArray(normalized.items)) {
     normalized.items = normalized.items.map(item => {
       const itm = { ...item };
@@ -85,6 +89,7 @@ const createOrderSchema = {
     delivery_address: z.string().trim().max(1000, 'Delivery address must not exceed 1000 characters').optional(),
     society_id: z.union([z.number(), z.string()]).optional(),
     payment_method: z.string().trim().max(50).optional(),
+    coupon_code: z.string().trim().max(50, 'Coupon code must not exceed 50 characters').nullable().optional(),
     remarks: z.string().trim().max(500, 'Remarks must not exceed 500 characters').optional()
   }).passthrough().preprocess(normalizeOrderPayload)
 };

@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const adminPanelController = require('../../controllers/Admin/adminPanelController');
-const { authenticateAdminToken, requirePower } = require('../../middleware/adminAuth');
+const { authenticateAdminToken, requirePower, requireSuperAdmin } = require('../../middleware/adminAuth');
 
 const subscriptionController = require('../../controllers/Subscription/subscriptionController');
 
@@ -38,8 +38,8 @@ router.get('/current', authenticateToken, requireVendorOwner, subscriptionContro
 router.get('/status', authenticateToken, requireVendorOwner, subscriptionController.getVendorSubscriptionStatus.bind(subscriptionController));
 router.get('/status/:vendorId', authenticateToken, requireVendorOwner, subscriptionController.getVendorSubscriptionStatus.bind(subscriptionController));
 
-// POST /api/subscriptions/coupons/generate - Generate 8-digit coupon code (Admin Only)
-router.post('/coupons/generate', authenticateAdminToken, requirePower('SUBSCRIPTIONS'), subscriptionController.generateCoupon.bind(subscriptionController));
+// POST /api/subscriptions/coupons/generate - Generate coupon code (Super Admin Only)
+router.post('/coupons/generate', authenticateAdminToken, requireSuperAdmin, subscriptionController.generateCoupon.bind(subscriptionController));
 
 // POST /api/subscriptions/trigger-reminders - Run expiry reminder email checks (Admin Only)
 router.post('/trigger-reminders', authenticateAdminToken, requirePower('SUBSCRIPTIONS'), subscriptionController.triggerReminders.bind(subscriptionController));

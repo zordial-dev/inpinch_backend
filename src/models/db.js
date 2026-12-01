@@ -359,6 +359,11 @@ async function setupTablesPg() {
     `ALTER TABLE orders ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMP`,
     `ALTER TABLE orders ADD COLUMN IF NOT EXISTS wa_order_notified BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE orders ADD COLUMN IF NOT EXISTS wa_payment_notified BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal_amount DECIMAL(10,2)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_charge DECIMAL(10,2) DEFAULT 0.00`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS coupon_id BIGINT`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(50)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount DECIMAL(10,2) DEFAULT 0.00`,
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS refund_id VARCHAR(100)`,
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS refund_amount DECIMAL(10,2)`,
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMP`,
@@ -688,16 +693,18 @@ async function setupTablesPg() {
     )
   `).catch(() => { });
 
-  // Ensure plans table (scalable architecture; 1-year 5999 plan default)
+  // Ensure plans table (scalable architecture; ₹499/month active merchant plan default)
   await pgPool.query(`
     CREATE TABLE IF NOT EXISTS plans (
       plan_id BIGSERIAL PRIMARY KEY,
       plan_code VARCHAR(50) UNIQUE NOT NULL,
       name VARCHAR(100) NOT NULL,
       description TEXT,
-      price DECIMAL(10,2) NOT NULL DEFAULT 5999.00,
-      duration_days INT NOT NULL DEFAULT 365,
-      billing_cycle VARCHAR(20) DEFAULT 'YEARLY',
+      price DECIMAL(10,2) NOT NULL DEFAULT 499.00,
+      duration_days INT NOT NULL DEFAULT 30,
+      billing_cycle VARCHAR(20) DEFAULT 'MONTHLY',
+      billing_interval VARCHAR(20) DEFAULT 'MONTHLY',
+      sort_order INT DEFAULT 0,
       features JSONB DEFAULT '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]',
       is_active BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -724,19 +731,58 @@ async function setupTablesPg() {
   await pgPool.query(`ALTER TABLE coupons ALTER COLUMN coupon_code TYPE VARCHAR(50);`).catch(() => { });
   await pgPool.query(`ALTER TABLE subscriptions ALTER COLUMN coupon_code TYPE VARCHAR(50);`).catch(() => { });
   await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS times_used INT DEFAULT 0;`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS min_order_amount DECIMAL(10,2) DEFAULT 0.00;`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS max_discount DECIMAL(10,2) DEFAULT NULL;`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS per_user_limit INT DEFAULT 1;`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS applicable_to VARCHAR(30) DEFAULT 'ALL';`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS created_by VARCHAR(100) DEFAULT 'super_admin';`).catch(() => { });
+  await pgPool.query(`ALTER TABLE coupons ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;`).catch(() => { });
+  await pgPool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_coupons_code_upper_unique ON coupons (UPPER(TRIM(coupon_code)));`).catch(() => { });
 
-  // Ensure atomic coupon_redemptions table for tracking unique merchant redemptions
+  // Ensure atomic coupon_redemptions table for tracking merchant & customer redemptions
   await pgPool.query(`
     CREATE TABLE IF NOT EXISTS coupon_redemptions (
       id BIGSERIAL PRIMARY KEY,
+      coupon_id BIGINT REFERENCES coupons(id) ON DELETE CASCADE,
       coupon_code VARCHAR(50) NOT NULL,
-      vendor_id BIGINT NOT NULL REFERENCES vendors(vendor_id) ON DELETE CASCADE,
+      vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE CASCADE,
       subscription_id BIGINT REFERENCES subscriptions(subscription_id) ON DELETE SET NULL,
+      user_id VARCHAR(100),
+      customer_phone VARCHAR(50),
+      order_id VARCHAR(100) REFERENCES orders(order_id) ON DELETE SET NULL,
+      original_amount DECIMAL(10,2),
       discount_amount DECIMAL(10,2) NOT NULL,
-      redeemed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT uq_coupon_vendor UNIQUE (coupon_code, vendor_id)
+      final_amount DECIMAL(10,2),
+      redemption_type VARCHAR(30) DEFAULT 'SUBSCRIPTION',
+      status VARCHAR(30) DEFAULT 'APPLIED',
+      redeemed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
   `).catch(() => { });
+
+  // Non-destructive column & index migrations for coupon_redemptions
+  const redemptionAlterSqls = [
+    `ALTER TABLE coupon_redemptions ALTER COLUMN vendor_id DROP NOT NULL`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS coupon_id BIGINT REFERENCES coupons(id) ON DELETE CASCADE`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS user_id VARCHAR(100)`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS customer_phone VARCHAR(50)`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS order_id VARCHAR(100) REFERENCES orders(order_id) ON DELETE SET NULL`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS original_amount DECIMAL(10,2)`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS final_amount DECIMAL(10,2)`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS redemption_type VARCHAR(30) DEFAULT 'SUBSCRIPTION'`,
+    `ALTER TABLE coupon_redemptions ADD COLUMN IF NOT EXISTS status VARCHAR(30) DEFAULT 'APPLIED'`,
+    `ALTER TABLE coupon_redemptions DROP CONSTRAINT IF EXISTS uq_coupon_vendor`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_coupon_vendor_subscription ON coupon_redemptions (coupon_code, vendor_id) WHERE order_id IS NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS uq_coupon_order_redemption ON coupon_redemptions (coupon_code, order_id) WHERE order_id IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_id ON coupon_redemptions (coupon_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user_id ON coupon_redemptions (UPPER(coupon_code), user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_phone ON coupon_redemptions (UPPER(coupon_code), customer_phone)`,
+    `CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_order_id ON coupon_redemptions (order_id)`
+  ];
+  for (const rSql of redemptionAlterSqls) {
+    await pgPool.query(rSql).catch(() => { });
+  }
 
   // Ensure cities table (Complete India City Selection across all 28 States & 8 UTs)
   await pgPool.query(`
@@ -785,26 +831,40 @@ async function setupTablesPg() {
     CREATE INDEX IF NOT EXISTS idx_services_category_lower ON services(LOWER(category));
   `).catch(() => { });
 
-  // Ensure subscriptions table columns
+  // Ensure subscriptions table columns & non-5999 defaults
   const subscriptionColumns = [
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS plan_id BIGINT REFERENCES plans(plan_id) ON DELETE SET NULL`,
-    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS plan_name VARCHAR(100) DEFAULT 'Annual Merchant Plan'`,
-    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS original_price DECIMAL(10,2) DEFAULT 5999.00`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS plan_name VARCHAR(100) DEFAULT 'Monthly Merchant Plan'`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS original_price DECIMAL(10,2) DEFAULT 499.00`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS discount_amount DECIMAL(10,2) DEFAULT 0.00`,
-    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS final_price DECIMAL(10,2) DEFAULT 5999.00`,
-    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(8)`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS final_price DECIMAL(10,2) DEFAULT 499.00`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(50)`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50) DEFAULT 'ONLINE'`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(100)`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS reminders_sent JSONB DEFAULT '[]'::jsonb`,
-    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
+    `ALTER TABLE subscriptions ALTER COLUMN plan_name SET DEFAULT 'Monthly Merchant Plan'`,
+    `ALTER TABLE subscriptions ALTER COLUMN original_price SET DEFAULT 499.00`,
+    `ALTER TABLE subscriptions ALTER COLUMN final_price SET DEFAULT 499.00`,
+    `ALTER TABLE subscriptions ALTER COLUMN billing_interval SET DEFAULT 'MONTHLY'`,
+    `ALTER TABLE plans ALTER COLUMN price SET DEFAULT 499.00`,
+    `ALTER TABLE plans ALTER COLUMN duration_days SET DEFAULT 30`,
+    `ALTER TABLE plans ALTER COLUMN billing_cycle SET DEFAULT 'MONTHLY'`
   ];
   await Promise.all(subscriptionColumns.map(colSql => pgPool.query(colSql).catch(() => { })));
 
-  // Seed default 1-year ₹5999 plan if not already present
+  // Ensure the active ₹499/month plan exists without reactivating obsolete legacy ANNUAL_5999 plan
   await pgPool.query(`
-    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, features, is_active)
-    VALUES ('ANNUAL_5999', 'Annual Merchant Plan', '1 Year InPinch Storefront Visibility & Resident Ordering', 5999.00, 365, 'YEARLY', '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]', TRUE)
-    ON CONFLICT (plan_code) DO UPDATE SET price = 5999.00, name = 'Annual Merchant Plan', duration_days = 365;
+    UPDATE plans
+    SET is_active = FALSE,
+        billing_interval = 'YEARLY'
+    WHERE plan_code = 'ANNUAL_5999';
+  `).catch(() => { });
+
+  await pgPool.query(`
+    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, features, is_active, sort_order)
+    VALUES ('MONTHLY_TEST_2', 'Monthly Merchant Plan', '1 Month InPinch Storefront Visibility & Resident Ordering', 499.00, 30, 'MONTHLY', 'MONTHLY', '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]', TRUE, 1)
+    ON CONFLICT (plan_code) DO NOTHING;
   `).catch(() => { });
 
 
@@ -913,22 +973,34 @@ async function seedInitialData() {
     )
   `).catch(() => { });
 
-  // Idempotently seed single active ₹1/month merchant plan
-  await pgPool.query(`INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, features, is_active, sort_order) SELECT 'MONTHLY_TEST_2', 'Monthly Merchant Plan', '1 Month InPinch Storefront Visibility & Resident Ordering', 1.00, 30, 'MONTHLY', 'MONTHLY', '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 1 WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'MONTHLY_TEST_2'); UPDATE plans SET price = 1.00, name = 'Monthly Merchant Plan', description = '1 Month InPinch Storefront Visibility & Resident Ordering', is_active = TRUE WHERE plan_code = 'MONTHLY_TEST_2'; UPDATE plans SET is_active = FALSE WHERE plan_code = 'ANNUAL_5999' AND is_active = TRUE;`).catch(() => {});
+  // Idempotently seed single active ₹499/month merchant plan and keep legacy ANNUAL_5999 disabled
+  await pgPool.query(`
+    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, features, is_active, sort_order)
+    SELECT 'MONTHLY_TEST_2', 'Monthly Merchant Plan', '1 Month InPinch Storefront Visibility & Resident Ordering', 499.00, 30, 'MONTHLY', 'MONTHLY', '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 1
+    WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'MONTHLY_TEST_2');
+    UPDATE plans SET price = 499.00, name = 'Monthly Merchant Plan', description = '1 Month InPinch Storefront Visibility & Resident Ordering', billing_cycle = 'MONTHLY', billing_interval = 'MONTHLY', is_active = TRUE WHERE plan_code = 'MONTHLY_TEST_2' AND price <= 2.00;
+    UPDATE plans SET is_active = FALSE, billing_interval = 'YEARLY' WHERE plan_code = 'ANNUAL_5999';
+  `).catch(() => {});
 
   // Idempotently seed DIWALI300 Promotional Campaign (100% Free 1-Month Subscription, max 30 merchants, once per merchant)
   await pgPool.query(`
-    INSERT INTO coupons (coupon_code, vendor_id, discount, type, start_date, end_date, usage_limit, times_used, status)
-    SELECT 'DIWALI300', NULL, 100.00, 'percentage', CURRENT_DATE, CURRENT_DATE + INTERVAL '1 year', 30, 0, 'unused'
+    INSERT INTO coupons (coupon_code, vendor_id, discount, type, start_date, end_date, usage_limit, times_used, status, is_active, applicable_to)
+    SELECT 'DIWALI300', NULL, 100.00, 'percentage', CURRENT_DATE, CURRENT_DATE + INTERVAL '1 year', 30, 0, 'unused', TRUE, 'SUBSCRIPTION'
     WHERE NOT EXISTS (SELECT 1 FROM coupons WHERE UPPER(coupon_code) = 'DIWALI300');
   `).catch(() => {});
 
-  // Idempotently seed DIWALIFEST Promotional Campaign (Flat ₹498 discount, ₹1 final payable, max 30 merchants, once per merchant)
+  // Non-destructively disable legacy DIWALIFEST campaign if present (preserves historical redemptions & subscriptions)
   await pgPool.query(`
-    INSERT INTO coupons (coupon_code, vendor_id, discount, type, start_date, end_date, usage_limit, times_used, status)
-    SELECT 'DIWALIFEST', NULL, 498.00, 'flat', CURRENT_DATE, CURRENT_DATE + INTERVAL '1 year', 30, 0, 'unused'
-    WHERE NOT EXISTS (SELECT 1 FROM coupons WHERE UPPER(coupon_code) = 'DIWALIFEST');
-  `).catch((err) => { console.error('[Seed Error DIWALIFEST]:', err.message); });
+    UPDATE coupons SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+    WHERE UPPER(TRIM(coupon_code)) = 'DIWALIFEST'
+      AND COALESCE(is_active, TRUE) = TRUE;
+  `).catch(() => {});
+
+  await pgPool.query(`
+    UPDATE coupons SET applicable_to = 'SUBSCRIPTION'
+    WHERE UPPER(coupon_code) IN ('DIWALI300', 'DIWALIFEST')
+      AND (applicable_to IS NULL OR applicable_to = 'ALL');
+  `).catch(() => {});
 
   // Idempotently seed Complete India Cities Dataset
   try {

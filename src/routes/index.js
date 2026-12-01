@@ -38,6 +38,8 @@ const { createEnquirySchema, updateEnquiryStatusSchema } = require('../schemas/e
 const { createServiceSchema, updateServiceSchema } = require('../schemas/serviceSchema');
 const { orderPaymentSessionSchema, directPaySchema, verifyPaymentSchema } = require('../schemas/paymentSchema');
 const { createTicketSchema } = require('../schemas/supportSchema');
+const couponController = require('../controllers/Admin/couponController');
+const { createCouponSchema, updateCouponSchema, validateCouponSchema } = require('../schemas/couponSchema');
 const { query } = require('../models/db');
 
 
@@ -139,10 +141,54 @@ const storefrontController = require('../controllers/Storefront/storefrontContro
 
 const subscriptionController = require('../controllers/Subscription/subscriptionController');
 
-// ── Plans & Coupons Direct Aliases ─────────────────────────
+// ── Plans & Coupons (Customer Checkout, Vendor Subscription & Super Admin) ─────────────────────────
 router.get('/api/plans', subscriptionController.getPlans.bind(subscriptionController));
-router.get('/api/coupons', subscriptionController.getCoupons.bind(subscriptionController));
-router.post('/api/coupons/apply', subscriptionController.applyCoupon.bind(subscriptionController));
+
+// Customer Coupon Validation & Discovery
+router.get(['/api/coupons/available', '/api/coupons/active'], authenticateToken, couponController.listAvailableCustomerCoupons);
+router.post(['/api/coupons/validate', '/api/checkout/validate-coupon'], authenticateToken, validateRequest(validateCouponSchema), couponController.validateOrderCoupon);
+
+// Backward-compatible /api/coupons & /api/coupons/apply handling both vendor subscription and customer order checkout
+router.get('/api/coupons', authenticateToken, (req, res, next) => {
+  if ((req.query.vendor_id || req.query.vendorId) && req.query.scope !== 'order') {
+    return subscriptionController.getCoupons(req, res, next);
+  }
+  return couponController.listAvailableCustomerCoupons(req, res, next);
+});
+
+router.post('/api/coupons/apply', authenticateToken, (req, res, next) => {
+  const body = req.body || {};
+  const isSubscriptionFlow = Boolean(body.plan_id || body.planId) ||
+    ((req.user?.role === 'vendor' || req.user?.role === 'merchant') && body.order_amount === undefined && body.items === undefined && body.subtotal === undefined);
+  if (isSubscriptionFlow) {
+    return subscriptionController.applyCoupon(req, res, next);
+  }
+  return validateRequest(validateCouponSchema)(req, res, (err) => {
+    if (err) return next(err);
+    return couponController.validateOrderCoupon(req, res, next);
+  });
+});
+
+// Super Admin Coupon Management REST Aliases (/api/v1/admin/coupons & /api/coupons)
+router.get('/api/coupons/redemptions', authenticateAdminToken, requireSuperAdmin, couponController.listRedemptions);
+router.post('/api/coupons', authenticateAdminToken, requireSuperAdmin, validateRequest(createCouponSchema), couponController.createCoupon);
+router.get('/api/coupons/:id', authenticateAdminToken, requireSuperAdmin, couponController.getCouponById);
+router.put('/api/coupons/:id', authenticateAdminToken, requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/api/coupons/:id', authenticateAdminToken, requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/api/coupons/:id/status', authenticateAdminToken, requireSuperAdmin, couponController.updateCouponStatus);
+router.post(['/api/coupons/:id/activate', '/api/coupons/:id/deactivate', '/api/coupons/:id/toggle-status'], authenticateAdminToken, requireSuperAdmin, couponController.updateCouponStatus);
+router.delete('/api/coupons/:id', authenticateAdminToken, requireSuperAdmin, couponController.deleteCoupon);
+
+router.get('/api/v1/admin/coupons/redemptions', authenticateAdminToken, requireSuperAdmin, couponController.listRedemptions);
+router.get('/api/v1/admin/coupons', authenticateAdminToken, requireSuperAdmin, couponController.listCoupons);
+router.post('/api/v1/admin/coupons', authenticateAdminToken, requireSuperAdmin, validateRequest(createCouponSchema), couponController.createCoupon);
+router.get('/api/v1/admin/coupons/:id', authenticateAdminToken, requireSuperAdmin, couponController.getCouponById);
+router.get('/api/v1/admin/coupons/:id/redemptions', authenticateAdminToken, requireSuperAdmin, couponController.listRedemptions);
+router.put('/api/v1/admin/coupons/:id', authenticateAdminToken, requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/api/v1/admin/coupons/:id', authenticateAdminToken, requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/api/v1/admin/coupons/:id/status', authenticateAdminToken, requireSuperAdmin, couponController.updateCouponStatus);
+router.post(['/api/v1/admin/coupons/:id/status', '/api/v1/admin/coupons/:id/activate', '/api/v1/admin/coupons/:id/deactivate', '/api/v1/admin/coupons/:id/toggle-status'], authenticateAdminToken, requireSuperAdmin, couponController.updateCouponStatus);
+router.delete('/api/v1/admin/coupons/:id', authenticateAdminToken, requireSuperAdmin, couponController.deleteCoupon);
 
 // ── Vendor Subscription Status & Action Direct Aliases ─────
 router.get([
@@ -414,10 +460,10 @@ router.post('/api/payments/:id/refund', authenticateAdminToken, requirePower('SU
 router.get('/api/payments/:id/receipt', authenticateAdminToken, adminPanelController.downloadPaymentReceipt);
 router.get('/api/payments/:id/invoice', authenticateAdminToken, adminPanelController.downloadPaymentInvoice);
 
-router.get('/api/promotions', adminPanelController.listPromotions);
-router.post('/api/promotions', authenticateAdminToken, adminPanelController.createPromotion);
-router.put('/api/promotions/:id', authenticateAdminToken, adminPanelController.updatePromotion);
-router.delete('/api/promotions/:id', authenticateAdminToken, adminPanelController.deletePromotion);
+router.get('/api/promotions', authenticateAdminToken, requireSuperAdmin, adminPanelController.listPromotions);
+router.post('/api/promotions', authenticateAdminToken, requireSuperAdmin, validateRequest(createCouponSchema), adminPanelController.createPromotion);
+router.put('/api/promotions/:id', authenticateAdminToken, requireSuperAdmin, validateRequest(updateCouponSchema), adminPanelController.updatePromotion);
+router.delete('/api/promotions/:id', authenticateAdminToken, requireSuperAdmin, adminPanelController.deletePromotion);
 
 const supportController = require('../controllers/Support/supportController');
 const path = require('path');

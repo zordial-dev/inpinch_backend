@@ -39,9 +39,7 @@ class SubscriptionService {
 
   /**
    * 1. GET AVAILABLE PLANS
-   * Dynamically queries all active plans from database.
-   * Billing interval and pricing are completely configurable without hardcoded logic.
-   * Checks DIWALI300 campaign eligibility to auto-display discount & original price.
+   * Dynamically queries all active plans from database without hardcoded promotional auto-discounts.
    */
   async getPlans(vendorId = null) {
     const res = await query(
@@ -57,7 +55,7 @@ class SubscriptionService {
       plan_code: 'MONTHLY_TEST_2',
       name: 'Monthly Merchant Plan',
       description: '1 Month InPinch Storefront Visibility & Resident Ordering',
-      price: 1.00,
+      price: 499.00,
       duration_days: 30,
       billing_cycle: 'MONTHLY',
       billing_interval: 'MONTHLY',
@@ -71,77 +69,21 @@ class SubscriptionService {
       is_active: true
     }];
 
-    // Check DIWALIFEST campaign status (Active, under 30 redemptions, not yet redeemed by this vendor)
-    let diwalifestEligible = false;
-    const diwalifestRes = await query(
-      `SELECT id, usage_limit, COALESCE(times_used, 0) as times_used, status 
-       FROM coupons 
-       WHERE UPPER(coupon_code) = 'DIWALIFEST' 
-         AND LOWER(status) = 'unused' 
-         AND COALESCE(times_used, 0) < usage_limit 
-         AND start_date <= CURRENT_DATE 
-         AND end_date >= CURRENT_DATE 
-       LIMIT 1`
-    ).catch(() => ({ rows: [] }));
-
-    if (diwalifestRes.rows && diwalifestRes.rows.length > 0) {
-      diwalifestEligible = true;
-      if (vendorId) {
-        const vId = Number(vendorId);
-        const redeemed = await query(
-          `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST' AND vendor_id = ? LIMIT 1`,
-          [vId]
-        ).catch(() => ({ rows: [] }));
-        if (redeemed.rows && redeemed.rows.length > 0) {
-          diwalifestEligible = false;
-        }
-      }
-    }
-
     return rows.map(p => {
-      const isMonthly = Number(p.duration_days) <= 31 && String(p.billing_cycle || '').toUpperCase() !== 'YEARLY';
-      const originalMonthlyPrice = 499.00;
-      const basePlanPrice = isMonthly ? originalMonthlyPrice : Number(p.price);
+      const basePlanPrice = Number(p.original_price !== undefined && p.original_price !== null ? p.original_price : p.price);
 
-      const mapped = {
+      return {
         ...p,
         plan_id: Number(p.plan_id),
         price: basePlanPrice,
         original_price: basePlanPrice,
         final_price: basePlanPrice,
         discount_amount: 0.00,
+        auto_applied_coupon: null,
+        campaign: null,
         duration_days: Number(p.duration_days),
         billing_interval: String(p.billing_interval || p.billing_cycle || 'MONTHLY').toUpperCase()
       };
-
-      if (isMonthly && diwalifestEligible) {
-        mapped.campaign = {
-          promo_code: 'DIWALIFEST',
-          coupon_code: 'DIWALIFEST',
-          name: 'Diwali Festival Special Promotion',
-          description: 'Special Monthly Subscription Promotion: Get 1 Month for ₹1 (Save ₹498)',
-          discount_amount: 498.00,
-          original_price: 499.00,
-          final_price: 1.00,
-          auto_applied: true,
-          is_free: false,
-          billing_duration: 'MONTHLY'
-        };
-        mapped.original_price = 499.00;
-        mapped.discount_amount = 498.00;
-        mapped.final_price = 1.00;
-        mapped.price = 1.00;
-        mapped.auto_applied_coupon = 'DIWALIFEST';
-      } else if (isMonthly) {
-        // Normal monthly pricing when DIWALIFEST is exhausted or vendor already redeemed
-        mapped.original_price = 499.00;
-        mapped.price = 499.00;
-        mapped.final_price = 499.00;
-        mapped.discount_amount = 0.00;
-        mapped.campaign = null;
-      }
-
-      return mapped;
     });
   }
 
@@ -164,11 +106,9 @@ class SubscriptionService {
     }
 
     if (row) {
-      const isMonthly = Number(row.duration_days) <= 31 && String(row.billing_cycle || '').toUpperCase() !== 'YEARLY';
-      if (isMonthly) {
-        row.original_price = 499.00;
-        row.display_price = 499.00;
-      }
+      const resolvedPrice = Number(row.original_price !== undefined && row.original_price !== null ? row.original_price : row.price);
+      row.original_price = resolvedPrice;
+      row.display_price = resolvedPrice;
     }
     return row;
   }
@@ -185,14 +125,17 @@ class SubscriptionService {
     const today = this.getTodayIST();
 
     const sql = `
-      SELECT id, coupon_code, vendor_id, discount, type, 
+      SELECT id, coupon_code, vendor_id, discount, type, min_order_amount, max_discount,
              TO_CHAR(start_date, 'YYYY-MM-DD') as start_date, 
              TO_CHAR(end_date, 'YYYY-MM-DD') as end_date, 
-             usage_limit, COALESCE(times_used, 0) as times_used, status, created_at
+             usage_limit, per_user_limit, COALESCE(times_used, 0) as times_used, status, is_active, applicable_to, description, created_at
       FROM coupons
       WHERE (vendor_id = ? OR vendor_id IS NULL)
         AND LOWER(status) = 'unused'
-        AND COALESCE(times_used, 0) < usage_limit
+        AND COALESCE(is_active, TRUE) = TRUE
+        AND UPPER(COALESCE(applicable_to, 'ALL')) IN ('ALL', 'SUBSCRIPTION')
+        AND UPPER(TRIM(coupon_code)) <> 'DIWALIFEST'
+        AND (usage_limit IS NULL OR COALESCE(times_used, 0) < usage_limit)
         AND start_date <= ?::date
         AND end_date >= ?::date
       ORDER BY id DESC
@@ -201,47 +144,22 @@ class SubscriptionService {
     const res = await query(sql, [vId, today, today]);
     let list = res.rows || [];
 
-    // Check if vendor has already redeemed DIWALIFEST
-    const alreadyRedeemedDiwalifest = await query(
-      `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST' AND vendor_id = ? LIMIT 1`,
+    // Exclude coupons already redeemed by this vendor (per-vendor redemption check)
+    const redeemedRes = await query(
+      `SELECT UPPER(TRIM(coupon_code)) as coupon_code FROM coupon_redemptions WHERE vendor_id = ? AND COALESCE(status, 'APPLIED') = 'APPLIED'`,
       [vId]
     ).catch(() => ({ rows: [] }));
-
-    if (alreadyRedeemedDiwalifest.rows && alreadyRedeemedDiwalifest.rows.length > 0) {
-      list = list.filter(c => String(c.coupon_code).toUpperCase() !== 'DIWALIFEST');
-    }
-
-    // Check if vendor has already redeemed DIWALI300
-    const alreadyRedeemedDiwali = await query(
-      `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALI300' AND vendor_id = ? LIMIT 1`,
-      [vId]
-    ).catch(() => ({ rows: [] }));
-
-    if (alreadyRedeemedDiwali.rows && alreadyRedeemedDiwali.rows.length > 0) {
-      list = list.filter(c => String(c.coupon_code).toUpperCase() !== 'DIWALI300');
-    }
+    const redeemedCodes = new Set((redeemedRes.rows || []).map(r => r.coupon_code));
+    list = list.filter(c => !redeemedCodes.has(String(c.coupon_code).trim().toUpperCase()));
 
     return list.map(c => {
       const codeUpper = String(c.coupon_code).toUpperCase();
-      if (codeUpper === 'DIWALIFEST') {
-        return {
-          ...c,
-          name: 'Diwali Festival Special Promotion',
-          description: 'Special Monthly Subscription Promotion: Get 1 Month for ₹1 (Save ₹498)',
-          auto_apply: true,
-          is_free: false,
-          original_price: 499.00,
-          discount_amount: 498.00,
-          final_price: 1.00,
-          eligible_plan: 'Monthly'
-        };
-      }
       if (codeUpper === 'DIWALI300') {
         return {
           ...c,
           name: 'Diwali 100% Off Promotion',
           description: '1 month subscription completely FREE (Limited to 30 merchants)',
-          auto_apply: true,
+          auto_apply: false,
           is_free: true,
           eligible_plan: 'Monthly'
         };
@@ -261,6 +179,10 @@ class SubscriptionService {
     const vId = vendorId ? Number(vendorId) : null;
     const today = this.getTodayIST();
 
+    if (cleanCode === 'DIWALIFEST') {
+      throw new Error('Coupon "DIWALIFEST" has been discontinued and is no longer active.');
+    }
+
     const plan = await this.getPlan(planId);
     if (!plan) {
       throw new Error('Active subscription plan not found');
@@ -278,39 +200,23 @@ class SubscriptionService {
 
     const coupon = couponRes.rows[0];
 
-    const timesUsed = Number(coupon.times_used || 0);
-    const usageLimit = Number(coupon.usage_limit || 1);
+    if (coupon.is_active === false) {
+      throw new Error(`Coupon "${cleanCode}" is currently inactive.`);
+    }
 
-    if (String(coupon.status).toLowerCase() === 'used' || timesUsed >= usageLimit) {
+    if (coupon.applicable_to && !['ALL', 'SUBSCRIPTION'].includes(String(coupon.applicable_to).toUpperCase())) {
+      throw new Error(`Coupon "${cleanCode}" is not valid for merchant subscriptions.`);
+    }
+
+    const timesUsed = Number(coupon.times_used || 0);
+    const usageLimit = coupon.usage_limit !== null && coupon.usage_limit !== undefined ? Number(coupon.usage_limit) : null;
+
+    if (String(coupon.status).toLowerCase() === 'used' || (usageLimit !== null && timesUsed >= usageLimit)) {
       throw new Error(`Coupon "${cleanCode}" has reached its maximum usage limit.`);
     }
 
     if (coupon.vendor_id && vId && Number(coupon.vendor_id) !== vId) {
       throw new Error(`Coupon "${cleanCode}" is not valid for this vendor account.`);
-    }
-
-    // Specific business validations for DIWALIFEST Campaign
-    if (cleanCode === 'DIWALIFEST') {
-      const isMonthly = Number(plan.duration_days) <= 31 && String(plan.billing_cycle || '').toUpperCase() !== 'YEARLY';
-      if (!isMonthly) {
-        throw new Error('DIWALIFEST promotional campaign is only valid on the Monthly subscription plan.');
-      }
-      if (vId) {
-        const redeemedCheck = await query(
-          `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST' AND vendor_id = ? LIMIT 1`,
-          [vId]
-        ).catch(() => ({ rows: [] }));
-        if (redeemedCheck.rows && redeemedCheck.rows.length > 0) {
-          throw new Error('You have already redeemed the DIWALIFEST promotional campaign once.');
-        }
-      }
-      const redCountRes = await query(
-        `SELECT COUNT(*) as count FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST'`
-      ).catch(() => ({ rows: [{ count: 0 }] }));
-      const totalRedeemed = Number(redCountRes.rows?.[0]?.count || 0);
-      if (timesUsed >= usageLimit || totalRedeemed >= usageLimit) {
-        throw new Error('The DIWALIFEST promotional campaign has reached its maximum redemption limit of 30 merchants.');
-      }
     }
 
     // Specific business validations for DIWALI300 Campaign
@@ -328,6 +234,15 @@ class SubscriptionService {
           throw new Error('You have already redeemed the DIWALI300 promotional campaign once.');
         }
       }
+    } else if (vId) {
+      const perUserLimit = coupon.per_user_limit !== null && coupon.per_user_limit !== undefined ? Number(coupon.per_user_limit) : 1;
+      const redeemedCheck = await query(
+        `SELECT id FROM coupon_redemptions WHERE vendor_id = ? AND UPPER(coupon_code) = UPPER(?) AND COALESCE(status, 'APPLIED') = 'APPLIED'`,
+        [vId, cleanCode]
+      ).catch(() => ({ rows: [] }));
+      if ((redeemedCheck.rows?.length || 0) >= perUserLimit) {
+        throw new Error(`Coupon "${cleanCode}" has already been redeemed on this vendor account.`);
+      }
     }
 
     const couponStartDate = coupon.start_date instanceof Date ? coupon.start_date.toISOString().split('T')[0] : String(coupon.start_date).split('T')[0];
@@ -340,18 +255,18 @@ class SubscriptionService {
       throw new Error(`Coupon "${cleanCode}" expired on ${couponEndDate}.`);
     }
 
-    const isMonthlyPlan = Number(plan.duration_days) <= 31 && String(plan.billing_cycle || '').toUpperCase() !== 'YEARLY';
-    const effectiveBasePrice = isMonthlyPlan ? 499.00 : basePrice;
+    const effectiveBasePrice = Number(plan.original_price !== undefined && plan.original_price !== null ? plan.original_price : basePrice);
 
     const rawDiscount = parseFloat(coupon.discount);
     let discountAmount = 0.00;
 
-    if (cleanCode === 'DIWALIFEST') {
-      discountAmount = 498.00;
-    } else if (cleanCode === 'DIWALI300' || rawDiscount >= 100) {
+    if (cleanCode === 'DIWALI300' || (String(coupon.type).toLowerCase() === 'percentage' && rawDiscount >= 100)) {
       discountAmount = effectiveBasePrice;
-    } else if (coupon.type === 'percentage') {
+    } else if (String(coupon.type).toLowerCase() === 'percentage') {
       discountAmount = (effectiveBasePrice * rawDiscount) / 100.0;
+      if (coupon.max_discount !== null && coupon.max_discount !== undefined && Number(coupon.max_discount) > 0) {
+        discountAmount = Math.min(discountAmount, Number(coupon.max_discount));
+      }
     } else {
       discountAmount = rawDiscount;
     }
@@ -362,10 +277,8 @@ class SubscriptionService {
     const isFree = finalPrice === 0 || cleanCode === 'DIWALI300';
 
     let messageText = `Coupon "${cleanCode}" applied successfully! You saved ₹${discountAmount.toFixed(2)}.`;
-    if (cleanCode === 'DIWALIFEST') {
-      messageText = 'Special Monthly Subscription Promotion: Get 1 Month for ₹1 (Save ₹498).';
-    } else if (isFree) {
-      messageText = `Diwali promotional offer "${cleanCode}" applied! 1-month subscription is 100% FREE.`;
+    if (isFree) {
+      messageText = `Promotional offer "${cleanCode}" applied! Subscription is 100% FREE.`;
     }
 
     return {
@@ -373,12 +286,12 @@ class SubscriptionService {
       coupon_id: coupon.id,
       coupon_code: coupon.coupon_code,
       discount_type: coupon.type,
-      discount_value: cleanCode === 'DIWALIFEST' ? 498.00 : rawDiscount,
+      discount_value: rawDiscount,
       original_price: effectiveBasePrice,
       discount_amount: discountAmount,
       final_price: finalPrice,
       is_free: isFree,
-      auto_applied: cleanCode === 'DIWALIFEST' || cleanCode === 'DIWALI300',
+      auto_applied: false,
       plan_id: plan.plan_id,
       plan_name: plan.name,
       duration_days: plan.duration_days || 30,
@@ -387,14 +300,44 @@ class SubscriptionService {
       end_date: couponEndDate,
       usage_limit: usageLimit,
       times_used: timesUsed,
-      remaining_uses: Math.max(0, usageLimit - timesUsed),
+      remaining_uses: usageLimit !== null ? Math.max(0, usageLimit - timesUsed) : null,
       message: messageText
     };
   }
 
   /**
+   * 3b. CREATE COUPON (Admin / Subscription Support - POST /api/subscriptions/coupons/generate)
+   */
+  async createCoupon(payload = {}) {
+    const { couponService } = require('./couponService');
+    const today = this.getTodayIST();
+    const defaultEndObj = new Date(today + 'T00:00:00Z');
+    defaultEndObj.setUTCFullYear(defaultEndObj.getUTCFullYear() + 1);
+    const defaultEnd = defaultEndObj.toISOString().slice(0, 10);
+
+    const rawCode = payload.coupon_code !== undefined ? payload.coupon_code
+      : (payload.code !== undefined ? payload.code : payload.name);
+
+    // On /api/subscriptions/coupons/generate, leaving coupon_code blank/null/omitted auto-generates a unique code
+    const finalCode = (rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== '')
+      ? String(rawCode).trim()
+      : await generateUniqueCouponCode('PINCH');
+
+    return couponService.createCoupon({
+      ...payload,
+      coupon_code: finalCode,
+      discount_type: payload.discount_type || payload.type || 'flat',
+      discount_value: payload.discount_value !== undefined ? payload.discount_value : (payload.discount !== undefined ? payload.discount : payload.value),
+      start_date: payload.start_date || today,
+      end_date: payload.end_date || payload.expiry_date || payload.valid_until || defaultEnd,
+      usage_limit: payload.usage_limit !== undefined ? payload.usage_limit : (payload.total_usage_limit !== undefined ? payload.total_usage_limit : 1),
+      applicable_to: payload.applicable_to || 'ALL'
+    });
+  }
+
+  /**
    * 4. CREATE SUBSCRIPTION REAL PAYMENT SESSION (Cashfree PG)
-   * Resolves plan price dynamically from database.
+   * Resolves plan price dynamically from database. No hardcoded DIWALIFEST auto-application.
    */
   async createSubscriptionPaymentSession({ vendorId, planId, couponCode, returnUrl, notifyUrl, options = {} }) {
     const vId = Number(vendorId);
@@ -407,7 +350,6 @@ class SubscriptionService {
       throw new Error(`Vendor #${vId} not found.`);
     }
     const vendor = vendorRes.rows[0];
-    const isService = String(vendor.vendor_type || '').toLowerCase() === 'service';
 
     // Fetch plan details dynamically
     const plan = await this.getPlan(planId);
@@ -415,36 +357,13 @@ class SubscriptionService {
       throw new Error('Subscription plan not found or currently inactive');
     }
 
-    const isMonthly = Number(plan.duration_days) <= 31 && String(plan.billing_cycle || '').toUpperCase() !== 'YEARLY';
-    let basePrice = isMonthly ? 499.00 : Number(plan.price);
+    let basePrice = Number(plan.original_price !== undefined && plan.original_price !== null ? plan.original_price : plan.price);
     let discountAmount = 0.00;
     let appliedCoupon = null;
 
-    // Auto-apply DIWALIFEST if no coupon code provided, plan is monthly, and merchant is eligible
-    let effectiveCouponCode = couponCode ? String(couponCode).trim().toUpperCase() : null;
-    if (!effectiveCouponCode && isMonthly) {
-      const promoRes = await query(
-        `SELECT id, usage_limit, COALESCE(times_used, 0) as times_used, status 
-         FROM coupons 
-         WHERE UPPER(coupon_code) = 'DIWALIFEST' 
-           AND LOWER(status) = 'unused' 
-           AND COALESCE(times_used, 0) < usage_limit 
-           AND start_date <= CURRENT_DATE 
-           AND end_date >= CURRENT_DATE 
-         LIMIT 1`
-      ).catch(() => ({ rows: [] }));
-
-      if (promoRes.rows && promoRes.rows.length > 0) {
-        const redeemed = await query(
-          `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST' AND vendor_id = ? LIMIT 1`,
-          [vId]
-        ).catch(() => ({ rows: [] }));
-
-        if (!redeemed.rows || redeemed.rows.length === 0) {
-          effectiveCouponCode = 'DIWALIFEST';
-        }
-      }
-    }
+    const effectiveCouponCode = couponCode && String(couponCode).trim() !== ''
+      ? String(couponCode).trim().toUpperCase()
+      : null;
 
     if (effectiveCouponCode) {
       const couponCheck = await this.applyCoupon({ vendorId: vId, couponCode: effectiveCouponCode, planId: plan.plan_id });
@@ -461,7 +380,7 @@ class SubscriptionService {
         vendorId: vId,
         plan,
         coupon: appliedCoupon,
-        notes: `100% Free 1-Month Subscription for ${vendor.store_name} [${plan.name}] (Coupon: ${appliedCoupon?.coupon_code || 'DIWALI300'})`
+        notes: `100% Free Subscription for ${vendor.store_name} [${plan.name}] (Coupon: ${appliedCoupon?.coupon_code || 'FREE'})`
       });
     }
 
@@ -514,17 +433,7 @@ class SubscriptionService {
       discount_amount: discountAmount,
       final_price: finalPrice,
       coupon_applied: appliedCoupon ? appliedCoupon.coupon_code : null,
-      campaign: appliedCoupon?.coupon_code === 'DIWALIFEST' ? {
-        promo_code: 'DIWALIFEST',
-        coupon_code: 'DIWALIFEST',
-        name: 'Diwali Festival Special Promotion',
-        description: 'Special Monthly Subscription Promotion: Get 1 Month for ₹1 (Save ₹498)',
-        original_price: 499.00,
-        discount_amount: 498.00,
-        final_price: 1.00,
-        auto_applied: true,
-        is_free: false
-      } : null,
+      campaign: null,
       payment_url: session.payment_url,
       environment: session.mode === 'live' ? 'PRODUCTION' : 'SANDBOX',
       vendor_id: vId,
@@ -593,18 +502,21 @@ class SubscriptionService {
     const uniqueTxnId = `FREE_${cleanCode}_${Date.now()}`;
 
     return await withTransaction(async (txQuery) => {
-      // 1. Atomically increment usage limit on coupons table. Fails if times_used >= usage_limit!
+      // 1. Atomically increment usage limit on coupons table. Fails if inactive or times_used >= usage_limit!
       const couponUpdate = await txQuery(
         `UPDATE coupons 
-         SET times_used = times_used + 1,
-             status = CASE WHEN times_used + 1 >= usage_limit THEN 'used' ELSE 'unused' END
-         WHERE UPPER(coupon_code) = ? AND times_used < usage_limit
+         SET times_used = COALESCE(times_used, 0) + 1,
+             status = CASE WHEN usage_limit IS NOT NULL AND COALESCE(times_used, 0) + 1 >= usage_limit THEN 'used' ELSE 'unused' END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE UPPER(coupon_code) = ?
+           AND COALESCE(is_active, TRUE) = TRUE
+           AND (usage_limit IS NULL OR COALESCE(times_used, 0) < usage_limit)
          RETURNING *`,
         [cleanCode]
       );
 
       if (!couponUpdate.rows || couponUpdate.rows.length === 0) {
-        throw new Error(`The ${cleanCode} promotional campaign has reached its maximum redemption limit of 30 merchants.`);
+        throw new Error(`Coupon "${cleanCode}" is inactive or has reached its maximum redemption limit.`);
       }
 
       // 2. Insert subscription record with status 'ACTIVE'
@@ -821,42 +733,26 @@ class SubscriptionService {
 
     return await withTransaction(async (txQuery) => {
       const cleanActiveCoupon = activeCouponCode ? String(activeCouponCode).trim().toUpperCase() : null;
+      let appliedCouponRow = null;
 
-      if (cleanActiveCoupon === 'DIWALIFEST') {
-        // Enforce single use per merchant with row lock
-        const redeemedCheck = await txQuery(
-          `SELECT id FROM coupon_redemptions WHERE UPPER(coupon_code) = 'DIWALIFEST' AND vendor_id = ? FOR UPDATE`,
-          [vId]
-        );
-        if (redeemedCheck.rows && redeemedCheck.rows.length > 0) {
-          throw new Error('You have already redeemed the DIWALIFEST promotional campaign once.');
-        }
-
-        // Atomically check and increment times_used with race condition guard
-        const couponUpdate = await txQuery(
-          `UPDATE coupons 
-           SET times_used = times_used + 1,
-               status = CASE WHEN times_used + 1 >= usage_limit THEN 'used' ELSE 'unused' END
-           WHERE UPPER(coupon_code) = 'DIWALIFEST' AND times_used < usage_limit
-           RETURNING *`
-        );
-
-        if (!couponUpdate.rows || couponUpdate.rows.length === 0) {
-          throw new Error('The DIWALIFEST promotional campaign has reached its maximum redemption limit of 30 merchants.');
-        }
-      } else if (cleanActiveCoupon) {
-        await txQuery(
+      if (cleanActiveCoupon && cleanActiveCoupon !== 'DIWALIFEST') {
+        const couponUpd = await txQuery(
           `UPDATE coupons 
            SET times_used = COALESCE(times_used, 0) + 1,
-               status = CASE WHEN COALESCE(times_used, 0) + 1 >= usage_limit THEN 'used' ELSE 'unused' END
-           WHERE UPPER(coupon_code) = ? AND (vendor_id = ? OR vendor_id IS NULL)`,
+               status = CASE WHEN usage_limit IS NOT NULL AND COALESCE(times_used, 0) + 1 >= usage_limit THEN 'used' ELSE 'unused' END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE UPPER(coupon_code) = ?
+             AND COALESCE(is_active, TRUE) = TRUE
+             AND (vendor_id = ? OR vendor_id IS NULL)
+             AND (usage_limit IS NULL OR COALESCE(times_used, 0) < usage_limit)
+           RETURNING *`,
           [cleanActiveCoupon, vId]
-        ).catch(() => {});
+        ).catch(() => ({ rows: [] }));
+        appliedCouponRow = couponUpd.rows?.[0] || null;
       }
 
-      const isMonthly = Number(plan.duration_days) <= 31 && String(plan.billing_cycle || '').toUpperCase() !== 'YEARLY';
-      const originalPrice = isMonthly ? 499.00 : Number(plan.price);
-      const discountAmount = cleanActiveCoupon === 'DIWALIFEST' ? 498.00 : Math.max(0, originalPrice - verifiedAmount);
+      const originalPrice = Number(plan.original_price !== undefined && plan.original_price !== null ? plan.original_price : plan.price);
+      const discountAmount = Math.max(0, Math.round((originalPrice - verifiedAmount) * 100) / 100);
       const finalPrice = verifiedAmount;
 
       const finalTxnIdentifier = `${verifiedPaymentId}_${orderId}`.slice(0, 100);
@@ -889,12 +785,12 @@ class SubscriptionService {
 
       const newSub = subRes.rows[0];
 
-      if (cleanActiveCoupon === 'DIWALIFEST') {
+      if (cleanActiveCoupon && appliedCouponRow) {
         await txQuery(
-          `INSERT INTO coupon_redemptions (coupon_code, vendor_id, subscription_id, discount_amount, redeemed_at)
-           VALUES ('DIWALIFEST', ?, ?, 498.00, CURRENT_TIMESTAMP)`,
-          [vId, newSub.subscription_id]
-        );
+          `INSERT INTO coupon_redemptions (coupon_id, coupon_code, vendor_id, subscription_id, original_amount, discount_amount, final_amount, redemption_type, status, redeemed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'SUBSCRIPTION', 'APPLIED', CURRENT_TIMESTAMP)`,
+          [appliedCouponRow.id, cleanActiveCoupon, vId, newSub.subscription_id, originalPrice, discountAmount, finalPrice]
+        ).catch(() => {});
       }
 
       // CRITICAL SAFEGUARD: Keep merchant admin approval status separate from payment activation!
@@ -1425,6 +1321,10 @@ class SubscriptionService {
 
     const subscription = (subRes.rows && subRes.rows[0]) || null;
     const todayStr = this.getTodayIST();
+    const activePlans = await this.getPlans().catch(() => []);
+    const activeMonthlyPlan = activePlans[0] || null;
+    const currentMonthlyPrice = Number(activeMonthlyPlan?.price || subscription?.plan_price || 499);
+    const priceLabel = Number.isInteger(currentMonthlyPrice) ? String(currentMonthlyPrice) : currentMonthlyPrice.toFixed(2);
 
     if (!subscription) {
       return {
@@ -1440,6 +1340,7 @@ class SubscriptionService {
         start_date: null,
         end_date: null,
         billing_interval: 'MONTHLY',
+        current_plan_price: currentMonthlyPrice,
         days_left: 0,
         is_expired: true,
         is_expiring_soon: false,
@@ -1448,8 +1349,8 @@ class SubscriptionService {
         show_expiry_popup: true,
         popup_type: 'NO_SUBSCRIPTION',
         popup_title: `Subscription Required to ${isService ? 'Accept Enquiries' : 'Accept Orders'}`,
-        popup_message: `Subscribe to InPinch merchant plan for ₹1/month to start receiving ${isService ? 'service enquiries' : 'orders'} from local customers.`,
-        action_text: 'Subscribe for ₹1/mo'
+        popup_message: `Subscribe to InPinch merchant plan for ₹${priceLabel}/month to start receiving ${isService ? 'service enquiries' : 'orders'} from local customers.`,
+        action_text: `Subscribe for ₹${priceLabel}/mo`
       };
     }
 
@@ -1470,26 +1371,26 @@ class SubscriptionService {
       showExpiryPopup = true;
       popupType = 'EXPIRED';
       popupTitle = 'Subscription Expired';
-      popupMessage = `Your InPinch subscription for "${vendor.store_name}" has expired on ${subscription.end_date}. Renew for ₹1/month to keep receiving orders from customers.`;
-      actionText = 'Renew for ₹1/mo';
+      popupMessage = `Your InPinch subscription for "${vendor.store_name}" has expired on ${subscription.end_date}. Renew for ₹${priceLabel}/month to keep receiving orders from customers.`;
+      actionText = `Renew for ₹${priceLabel}/mo`;
     } else if (subStatus === 'PENDING' || !isSubActive) {
       showExpiryPopup = true;
       popupType = 'NO_SUBSCRIPTION';
       popupTitle = `Subscription Required to ${isService ? 'Accept Enquiries' : 'Accept Orders'}`;
-      popupMessage = `Complete your InPinch subscription for ₹1/month to start receiving ${isService ? 'customer enquiries' : 'customer orders'}.`;
-      actionText = 'Subscribe for ₹1/mo';
+      popupMessage = `Complete your InPinch subscription for ₹${priceLabel}/month to start receiving ${isService ? 'customer enquiries' : 'customer orders'}.`;
+      actionText = `Subscribe for ₹${priceLabel}/mo`;
     } else if (daysLeft === 0) {
       showExpiryPopup = true;
       popupType = 'EXPIRING_TODAY';
       popupTitle = 'Subscription Expires Today!';
-      popupMessage = `Your InPinch subscription for "${vendor.store_name}" expires TODAY. Renew immediately for ₹1 to ensure uninterrupted ordering.`;
+      popupMessage = `Your InPinch subscription for "${vendor.store_name}" expires TODAY. Renew immediately for ₹${priceLabel} to ensure uninterrupted ordering.`;
       actionText = 'Renew Today';
     } else if (daysLeft <= 3) {
       showExpiryPopup = true;
       popupType = 'EXPIRING_CRITICAL';
       popupTitle = `Subscription Expiring in ${daysLeft} Day${daysLeft === 1 ? '' : 's'}`;
-      popupMessage = `Your InPinch subscription for "${vendor.store_name}" will expire on ${subscription.end_date}. Renew for ₹1/month to keep receiving customer orders.`;
-      actionText = 'Renew for ₹1/mo';
+      popupMessage = `Your InPinch subscription for "${vendor.store_name}" will expire on ${subscription.end_date}. Renew for ₹${priceLabel}/month to keep receiving customer orders.`;
+      actionText = `Renew for ₹${priceLabel}/mo`;
     }
 
     return {

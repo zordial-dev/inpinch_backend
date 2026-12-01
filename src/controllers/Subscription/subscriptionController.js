@@ -299,34 +299,42 @@ class SubscriptionController {
   }
 
   /**
-   * POST /api/subscriptions/coupons/generate (Admin / Partner Support)
+   * POST /api/subscriptions/coupons/generate (Super Admin)
    */
   async generateCoupon(req, res) {
     try {
-      const { vendor_id, coupon_code, discount, type, start_date, end_date, usage_limit } = req.body;
-      if (!discount) {
+      const body = req.body || {};
+      const discountVal = body.discount_value !== undefined ? body.discount_value
+        : (body.discount !== undefined ? body.discount : body.value);
+      const discountType = body.discount_type || body.type || 'flat';
+
+      if (discountVal === undefined || discountVal === null || discountVal === '') {
         return res.status(400).json({ success: false, error: 'discount amount or percentage is required' });
       }
 
       const coupon = await subscriptionService.createCoupon({
-        vendor_id,
-        coupon_code,
-        discount,
-        type: type || 'flat',
-        start_date,
-        end_date,
-        usage_limit
+        ...body,
+        vendor_id: body.vendor_id,
+        coupon_code: body.coupon_code !== undefined ? body.coupon_code : (body.code !== undefined ? body.code : body.name),
+        discount: discountVal,
+        discount_value: discountVal,
+        type: discountType,
+        discount_type: discountType,
+        start_date: body.start_date || body.valid_from,
+        end_date: body.end_date || body.expiry_date || body.valid_until,
+        usage_limit: body.usage_limit !== undefined ? body.usage_limit : body.total_usage_limit
       });
 
       return res.status(201).json({
         success: true,
-        message: `8-digit coupon "${coupon.coupon_code}" created successfully!`,
+        message: `Coupon "${coupon.coupon_code}" created successfully!`,
         data: coupon,
         coupon: coupon
       });
     } catch (err) {
       console.error('Error generating coupon:', err);
-      return res.status(400).json({ success: false, error: err.message || 'Failed to generate coupon' });
+      const status = err.statusCode || 400;
+      return res.status(status).json({ success: false, error: err.message || 'Failed to generate coupon', error_code: err.errorCode });
     }
   }
 

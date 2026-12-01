@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const subscriptionController = require('../../controllers/Subscription/subscriptionController');
 const { authenticateToken, requireVendor } = require('../../middleware/auth');
+const { authenticateAdminToken, requireSuperAdmin } = require('../../middleware/adminAuth');
 
 // 1. Plans Endpoint (Active configurable plans)
 router.get('/plans', subscriptionController.getPlans.bind(subscriptionController));
@@ -10,7 +11,7 @@ router.get('/plans', subscriptionController.getPlans.bind(subscriptionController
 router.get('/coupons', authenticateToken, subscriptionController.getCoupons.bind(subscriptionController));
 router.get('/coupons/:vendorId', authenticateToken, subscriptionController.getCoupons.bind(subscriptionController));
 router.post('/apply-coupon', authenticateToken, subscriptionController.applyCoupon.bind(subscriptionController));
-router.post('/coupons/generate', subscriptionController.generateCoupon.bind(subscriptionController));
+router.post('/coupons/generate', authenticateAdminToken, requireSuperAdmin, subscriptionController.generateCoupon.bind(subscriptionController));
 
 // 3. Subscription Purchase & Session Endpoints
 router.post('/subscribe', authenticateToken, subscriptionController.createPaymentSession.bind(subscriptionController));

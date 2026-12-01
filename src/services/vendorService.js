@@ -222,7 +222,7 @@ class VendorService {
     vendor.subscription_status = isSubActive ? 'ACTIVE' : (latestSub ? latestSub.status : 'NONE');
     vendor.subscription_end_date = latestSub?.end_date || null;
     vendor.days_remaining = daysRemaining;
-    vendor.subscription_tier = vendor.subscription_tier || 'Annual Merchant Plan';
+    vendor.subscription_tier = vendor.subscription_tier || latestSub?.plan_name || 'Monthly Merchant Plan';
 
     if (latestSub) {
       latestSub.days_remaining = daysRemaining;

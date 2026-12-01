@@ -1086,8 +1086,11 @@ async function enrichOrderWithDetails(ord) {
   }));
 
   const calculatedSubtotal = mappedItems.reduce((acc, it) => acc + (it.price * it.quantity), 0);
-  const totalAmount = Number(ord.total_amount || calculatedSubtotal || 0);
-  const serviceCharge = Math.max(0, totalAmount - calculatedSubtotal);
+  const storedSubtotal = ord.subtotal_amount !== null && ord.subtotal_amount !== undefined ? Number(ord.subtotal_amount) : calculatedSubtotal;
+  const discountAmount = Number(ord.discount_amount || 0);
+  const deliveryCharge = Number(ord.delivery_charge || 0);
+  const totalAmount = ord.total_amount !== null && ord.total_amount !== undefined ? Number(ord.total_amount) : Math.max(0, storedSubtotal - discountAmount + deliveryCharge);
+  const serviceCharge = Math.max(0, totalAmount - storedSubtotal - deliveryCharge + discountAmount);
 
   // Exact delivery address entered at checkout for this specific order
   const orderSpecificDeliveryAddress = String(ord.delivery_address || ord.full_address || uInfo.address || '').trim();
@@ -1145,7 +1148,11 @@ async function enrichOrderWithDetails(ord) {
     pin_code: pincodeVal,
     delivery_address: formattedFullAddress,
     full_address: formattedFullAddress,
-    subtotal: calculatedSubtotal,
+    subtotal: storedSubtotal,
+    subtotal_amount: storedSubtotal,
+    delivery_charge: deliveryCharge,
+    coupon_code: ord.coupon_code || null,
+    discount_amount: discountAmount,
     service_charge: serviceCharge,
     total_amount: totalAmount,
     total: totalAmount,
@@ -2272,15 +2279,84 @@ async function resetUserPassword(req, res) { return respond(res, 200, {}, 'Passw
 async function deleteUser(req, res) { return respond(res, 200, {}, 'User deleted.'); }
 async function getUserAnalytics(req, res) { return respond(res, 200, {}, 'User analytics.'); }
 
+/**
+ * Helper: Load active subscription plans from DB and resolve the current monthly plan price.
+ * Keeps obsolete inactive legacy plans (e.g. ANNUAL_5999) out of active selection.
+ */
+async function getActiveSubscriptionPlansAndPrice() {
+  const planRes = await query(
+    `SELECT * FROM plans WHERE is_active = TRUE ORDER BY sort_order ASC, plan_id ASC`
+  ).catch(() => ({ rows: [] }));
+
+  const activePlans = (planRes.rows || []).map(p => ({
+    ...p,
+    plan_id: Number(p.plan_id),
+    price: parseFloat(p.price || 0),
+    duration_days: Number(p.duration_days || 30),
+    billing_interval: String(p.billing_interval || p.billing_cycle || 'MONTHLY').toUpperCase()
+  }));
+
+  const primaryPlan =
+    activePlans.find(p => p.billing_interval === 'MONTHLY' || String(p.billing_cycle || '').toUpperCase() === 'MONTHLY') ||
+    activePlans[0] || {
+      plan_id: null,
+      plan_code: 'MONTHLY_TEST_2',
+      name: 'Monthly Merchant Plan',
+      price: 499.00,
+      duration_days: 30,
+      billing_cycle: 'MONTHLY',
+      billing_interval: 'MONTHLY',
+      is_active: true
+    };
+
+  const currentPrice = parseFloat(primaryPlan.price || 499.00);
+  return { plans: activePlans, primaryPlan, currentPrice };
+}
+
 async function listSubscriptions(req, res) {
   try {
-    const subRes = await query(`
-      SELECT s.*, v.store_name, v.vendor_name 
-      FROM subscriptions s 
-      LEFT JOIN vendors v ON s.vendor_id = v.vendor_id 
-      ORDER BY s.subscription_id DESC
-    `).catch(() => ({ rows: [] }));
-    return respond(res, 200, subRes.rows || [], 'Subscriptions list retrieved from database.');
+    const [{ primaryPlan, currentPrice }, subRes] = await Promise.all([
+      getActiveSubscriptionPlansAndPrice(),
+      query(`
+        SELECT s.*, v.store_name, v.vendor_name,
+               p.plan_code, p.name as db_plan_name, p.price as plan_table_price,
+               p.duration_days as plan_duration_days, p.billing_cycle as plan_billing_cycle,
+               p.billing_interval as plan_billing_interval, p.is_active as plan_is_active
+        FROM subscriptions s
+        LEFT JOIN vendors v ON s.vendor_id = v.vendor_id
+        LEFT JOIN plans p ON s.plan_id = p.plan_id
+        ORDER BY s.subscription_id DESC
+      `).catch(() => ({ rows: [] }))
+    ]);
+
+    const enriched = (subRes.rows || []).map(row => {
+      const historicalOriginal = row.original_price !== null && row.original_price !== undefined ? Number(row.original_price) : null;
+      const historicalFinal = row.final_price !== null && row.final_price !== undefined ? Number(row.final_price) : null;
+      const isLegacyPlan = Boolean(row.plan_id && row.plan_is_active === false);
+
+      return {
+        ...row,
+        original_price: historicalOriginal,
+        final_price: historicalFinal,
+        discount_amount: row.discount_amount !== null && row.discount_amount !== undefined ? Number(row.discount_amount) : 0,
+        historical_original_price: historicalOriginal,
+        historical_final_price: historicalFinal,
+        amount_paid: historicalFinal,
+        plan_code: row.plan_code || (row.plan_id ? null : primaryPlan.plan_code),
+        plan_table_price: row.plan_table_price !== null && row.plan_table_price !== undefined ? Number(row.plan_table_price) : currentPrice,
+        plan_is_active: row.plan_is_active !== null && row.plan_is_active !== undefined ? Boolean(row.plan_is_active) : true,
+        is_legacy_plan: isLegacyPlan,
+        current_plan_id: primaryPlan.plan_id,
+        current_plan_code: primaryPlan.plan_code,
+        current_plan_name: primaryPlan.name,
+        current_plan_price: currentPrice,
+        current_monthly_price: currentPrice,
+        monthly_price: currentPrice,
+        billing_interval: String(row.billing_interval || row.plan_billing_interval || row.plan_billing_cycle || 'MONTHLY').toUpperCase()
+      };
+    });
+
+    return respond(res, 200, enriched, 'Subscriptions list retrieved from database.');
   } catch (err) {
     return sendStandardError(res, 500, 'Failed to fetch subscriptions.');
   }
@@ -2295,21 +2371,20 @@ async function getFinancialStats(req, res) {
       FROM subscriptions
     `).catch(() => ({ rows: [{ active_subscriptions: 0, expired_subscriptions: 0, total_subscription_revenue: 0 }] }));
 
-    const planRes = await query(`SELECT * FROM plans WHERE is_active = TRUE ORDER BY plan_id ASC`).catch(() => ({ rows: [] }));
-    const activePlan = planRes.rows.find(p => p.plan_code === 'ANNUAL_5999') || planRes.rows[0] || { price: 5999.00 };
-    const currentPrice = parseFloat(activePlan.price || 5999.00);
+    const { plans, currentPrice } = await getActiveSubscriptionPlansAndPrice();
 
     return respond(res, 200, {
       active_subscriptions: parseInt(statsRes.rows[0]?.active_subscriptions || 0, 10),
       expired_subscriptions: parseInt(statsRes.rows[0]?.expired_subscriptions || 0, 10),
       total_subscription_revenue: parseFloat(statsRes.rows[0]?.total_subscription_revenue || 0),
-      annual_subscription_price: currentPrice,
+      monthly_subscription_price: currentPrice,
       subscription_price: currentPrice,
       subscription_fee: currentPrice,
-      plans: planRes.rows
+      current_plan_price: currentPrice,
+      plans
     }, 'Financial stats retrieved successfully.');
   } catch (err) {
-    return respond(res, 200, { annual_subscription_price: 5999.00, subscription_price: 5999.00 }, 'Financial stats.');
+    return respond(res, 200, { monthly_subscription_price: 499.00, subscription_price: 499.00, subscription_fee: 499.00 }, 'Financial stats.');
   }
 }
 async function renewSubscription(req, res) { return respond(res, 200, {}, 'Subscription renewed.'); }
@@ -2399,11 +2474,23 @@ async function flagOrderAudit(req, res) { return respond(res, 200, {}, 'Order au
 async function getPaymentTransactions(req, res) { return respond(res, 200, [], 'Payment transactions.'); }
 async function processRefund(req, res) { return respond(res, 200, {}, 'Refund processed.'); }
 
-// Module 7: Promotions
-async function listPromotions(req, res) { return respond(res, 200, [], 'Promotions list.'); }
-async function createPromotion(req, res) { return respond(res, 200, {}, 'Promotion created.'); }
-async function updatePromotion(req, res) { return respond(res, 200, {}, 'Promotion updated.'); }
-async function deletePromotion(req, res) { return respond(res, 200, {}, 'Promotion deleted.'); }
+// Module 7: Promotions (Delegates cleanly to Coupon Management System)
+async function listPromotions(req, res) {
+  const couponController = require('./couponController');
+  return couponController.listCoupons(req, res);
+}
+async function createPromotion(req, res) {
+  const couponController = require('./couponController');
+  return couponController.createCoupon(req, res);
+}
+async function updatePromotion(req, res) {
+  const couponController = require('./couponController');
+  return couponController.updateCoupon(req, res);
+}
+async function deletePromotion(req, res) {
+  const couponController = require('./couponController');
+  return couponController.deleteCoupon(req, res);
+}
 
 // Module 8: Sub-Admins Management
 async function listSubAdmins(req, res, next) {
@@ -2487,9 +2574,7 @@ async function getPlatformConfig(req, res) {
   try {
     const cfgRes = await query(`SELECT * FROM platform_config LIMIT 1`).catch(() => ({ rows: [] }));
     const cfg = cfgRes.rows[0] || {};
-    const planRes = await query(`SELECT * FROM plans WHERE is_active = TRUE ORDER BY plan_id ASC`).catch(() => ({ rows: [] }));
-    const activePlan = planRes.rows.find(p => p.plan_code === 'ANNUAL_5999') || planRes.rows[0] || { price: 5999.00 };
-    const currentPrice = parseFloat(activePlan.price || 5999.00);
+    const { plans, currentPrice } = await getActiveSubscriptionPlansAndPrice();
 
     return respond(res, 200, {
       platform_name: cfg.platform_name || 'InPinch',
@@ -2497,32 +2582,33 @@ async function getPlatformConfig(req, res) {
       currency: cfg.currency || 'INR',
       gst_percentage: parseFloat(cfg.gst_percentage || 18.00),
       maintenance_mode: Boolean(cfg.maintenance_mode),
-      annual_subscription_price: currentPrice,
+      monthly_subscription_price: currentPrice,
       subscription_price: currentPrice,
       subscription_fee: currentPrice,
-      subscription_plans: planRes.rows,
-      plans: planRes.rows
+      current_plan_price: currentPrice,
+      subscription_plans: plans,
+      plans
     }, 'Platform config retrieved successfully.');
   } catch (err) {
     return respond(res, 200, {
       platform_name: 'InPinch',
-      annual_subscription_price: 5999.00,
-      subscription_price: 5999.00,
-      subscription_fee: 5999.00
+      monthly_subscription_price: 499.00,
+      subscription_price: 499.00,
+      subscription_fee: 499.00
     }, 'Platform config fallback.');
   }
 }
 
 async function getSubscriptionPlansAdmin(req, res) {
   try {
-    const planRes = await query(`SELECT * FROM plans ORDER BY plan_id ASC`).catch(() => ({ rows: [] }));
-    const activePlan = planRes.rows.find(p => p.plan_code === 'ANNUAL_5999') || planRes.rows[0] || { price: 5999.00 };
-    const currentPrice = parseFloat(activePlan.price || 5999.00);
+    const { plans, currentPrice } = await getActiveSubscriptionPlansAndPrice();
 
     return respond(res, 200, {
-      annual_subscription_price: currentPrice,
+      monthly_subscription_price: currentPrice,
       subscription_price: currentPrice,
-      plans: planRes.rows
+      subscription_fee: currentPrice,
+      current_plan_price: currentPrice,
+      plans
     }, 'Subscription plans retrieved successfully.');
   } catch (err) {
     return sendStandardError(res, 500, 'Failed to fetch subscription plans.');
@@ -2538,37 +2624,37 @@ async function updateSettingsSection(req, res) {
     const reqUrl = String(req.originalUrl || req.url || '').toLowerCase();
     const body = req.body || {};
 
-    if (reqUrl.includes('subscription-plans') || reqUrl.includes('subscription') || body.subscription_price || body.annual_subscription_price || body.price) {
-      const price = parseFloat(body.price || body.annual_subscription_price || body.subscription_price || body.subscription_fee || 5999.00);
-      const name = body.name || body.plan_name || 'Annual Merchant Plan';
-      const description = body.description || '1 Year InPinch Storefront Visibility & Resident Ordering';
+    if (reqUrl.includes('subscription-plans') || reqUrl.includes('subscription') || body.subscription_price || body.monthly_subscription_price || body.price) {
+      const price = parseFloat(body.price || body.monthly_subscription_price || body.subscription_price || body.subscription_fee || 499.00);
+      const name = body.name || body.plan_name || 'Monthly Merchant Plan';
+      const description = body.description || '1 Month InPinch Storefront Visibility & Resident Ordering';
       const features = body.features ? (typeof body.features === 'string' ? body.features : JSON.stringify(body.features)) : null;
 
       if (!isNaN(price) && price > 0) {
         if (features) {
           await query(
-            `UPDATE plans SET price = ?, name = ?, description = ?, features = ?::jsonb WHERE plan_code = 'ANNUAL_5999'`,
+            `UPDATE plans SET price = ?, name = ?, description = ?, features = ?::jsonb WHERE is_active = TRUE AND (plan_code = 'MONTHLY_TEST_2' OR UPPER(COALESCE(billing_interval, billing_cycle)) = 'MONTHLY')`,
             [price, name, description, features]
           ).catch(() => { });
         } else {
           await query(
-            `UPDATE plans SET price = ?, name = ?, description = ? WHERE plan_code = 'ANNUAL_5999'`,
+            `UPDATE plans SET price = ?, name = ?, description = ? WHERE is_active = TRUE AND (plan_code = 'MONTHLY_TEST_2' OR UPPER(COALESCE(billing_interval, billing_cycle)) = 'MONTHLY')`,
             [price, name, description]
           ).catch(() => { });
         }
       }
 
-      const updatedPlans = await query(`SELECT * FROM plans WHERE is_active = TRUE`).catch(() => ({ rows: [] }));
+      const { plans: updatedPlans } = await getActiveSubscriptionPlansAndPrice();
       const memoryCache = require('../../utils/cache');
       memoryCache.clear();
 
       return respond(res, 200, {
         success: true,
         message: `Subscription plan price updated to ₹${price}.`,
-        annual_subscription_price: price,
+        monthly_subscription_price: price,
         subscription_price: price,
         subscription_fee: price,
-        plans: updatedPlans.rows
+        plans: updatedPlans
       }, 'Subscription plan settings updated successfully.');
     }
 

@@ -96,6 +96,8 @@ function requirePower(powerName) {
 
 /**
  * Middleware: Super Admin Exclusive Guard
+ * Accepts Super Admin tokens from both /api/v1/auth/admin/login (role: 'super_admin')
+ * and /api/admin/login (role: 'admin' / 'superadmin'). Rejects sub_admin, vendor, and user roles.
  */
 function requireSuperAdmin(req, res, next) {
     if (!req.user) {
@@ -103,11 +105,11 @@ function requireSuperAdmin(req, res, next) {
     }
 
     const roleLower = String(req.user.role || '').toLowerCase();
-    if (roleLower === 'super_admin' || roleLower === 'superadmin') {
+    if (roleLower === 'super_admin' || roleLower === 'superadmin' || roleLower === 'admin') {
         return next();
     }
 
-    return sendStandardError(res, 403, 'FORBIDDEN_SUPER_ADMIN_ONLY', 'Audit Ledger Access Restricted: Audit logs are accessible exclusively by Super Admins.');
+    return sendStandardError(res, 403, 'FORBIDDEN_SUPER_ADMIN_ONLY', 'Access Restricted: This operation is accessible exclusively by Super Admins.');
 }
 
 module.exports = {

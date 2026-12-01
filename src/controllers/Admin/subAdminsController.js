@@ -834,5 +834,6 @@ module.exports = {
   toggleSubAdminStatus,
   deleteSubAdmin,
   recordAuditLog,
+  recordInternalAuditLog,
   getAuditLogs
 };
