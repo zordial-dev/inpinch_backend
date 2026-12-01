@@ -1,7 +1,8 @@
-const { query } = require('../../models/db');
+const { query, withTransaction } = require('../../models/db');
 const cashfreeService = require('../../services/cashfreeService');
 const notificationService = require('../../services/notificationService');
 const subscriptionService = require('../../services/subscriptionService');
+const { couponService, CouponError } = require('../../services/couponService');
 const { checkOrderPaymentEligibility, getVendorPaymentEligibility } = require('../../services/paymentEligibilityService');
 
 /**
@@ -36,6 +37,7 @@ async function createOrderPaymentSession(req, res) {
     let targetCustomerPhone = customer_phone;
     let targetCustomerEmail = customer_email;
     let storeName = 'InPinch Merchant';
+    const requestedCouponCode = req.body.coupon_code || req.body.couponCode || req.body.promo_code || null;
 
     // 1. If order_id is provided, look up the existing order in database
     if (order_id) {
@@ -48,14 +50,99 @@ async function createOrderPaymentSession(req, res) {
       ).catch(() => ({ rows: [] }));
 
       if (orderRes.rows && orderRes.rows.length > 0) {
-        const ord = orderRes.rows[0];
-        // Authoritative order total strictly retrieved from database
-        const dbOrderTotal = Number(ord.total_amount || 0);
-        targetAmount = dbOrderTotal > 0 ? dbOrderTotal : targetAmount;
+        let ord = orderRes.rows[0];
+
+        if (String(ord.payment_status || '').toUpperCase() === 'PAID') {
+          return res.status(400).json({
+            success: false,
+            error: `Order #${ord.order_id} is already paid.`,
+            code: 'ORDER_ALREADY_PAID'
+          });
+        }
+
+        // Apply coupon to unpaid order if requested at payment-session step and no coupon is already applied
+        if (requestedCouponCode && String(requestedCouponCode).trim() && !ord.coupon_code) {
+          ord = await withTransaction(async (txQuery) => {
+            const lockedRes = await txQuery(`SELECT * FROM orders WHERE order_id = ? FOR UPDATE`, [ord.order_id]);
+            const lockedOrd = lockedRes.rows?.[0] || ord;
+            if (lockedOrd.coupon_code) return lockedOrd;
+
+            const deliveryCharge = Number(lockedOrd.delivery_charge || 0);
+            const eligibleSubtotal = lockedOrd.subtotal_amount !== null && lockedOrd.subtotal_amount !== undefined
+              ? Number(lockedOrd.subtotal_amount)
+              : Math.max(0, Number(lockedOrd.total_amount || 0) - deliveryCharge);
+
+            const validation = await couponService.validateCouponForOrder({
+              couponCode: requestedCouponCode,
+              orderAmount: eligibleSubtotal,
+              deliveryCharge,
+              userId: lockedOrd.user_id || customer_id || req.user?.user_id || req.user?.id,
+              customerPhone: lockedOrd.customer_phone || targetCustomerPhone || req.user?.phone,
+              vendorId: lockedOrd.vendor_id || targetVendorId,
+              txQuery,
+              forUpdate: true
+            });
+
+            const newTotal = validation.final_payable_amount;
+            const zeroPayable = validation.discount_amount > 0 && newTotal === 0;
+
+            const updatedOrderRes = await txQuery(
+              `UPDATE orders
+               SET subtotal_amount = COALESCE(subtotal_amount, ?),
+                   coupon_id = ?,
+                   coupon_code = ?,
+                   discount_amount = ?,
+                   total_amount = ?,
+                   payment_status = CASE WHEN ? THEN 'PAID' ELSE payment_status END,
+                   payment_method = CASE WHEN ? THEN 'COUPON' ELSE payment_method END,
+                   paid_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE paid_at END
+               WHERE order_id = ?
+               RETURNING *`,
+              [
+                eligibleSubtotal,
+                validation.coupon_id,
+                validation.coupon_code,
+                validation.discount_amount,
+                newTotal,
+                zeroPayable,
+                zeroPayable,
+                zeroPayable,
+                lockedOrd.order_id
+              ]
+            );
+
+            await couponService.commitCouponRedemptionTx(txQuery, {
+              validationResult: validation,
+              orderId: lockedOrd.order_id,
+              vendorId: lockedOrd.vendor_id || targetVendorId,
+              userId: lockedOrd.user_id || customer_id || req.user?.user_id || req.user?.id,
+              customerPhone: lockedOrd.customer_phone || targetCustomerPhone || req.user?.phone
+            });
+
+            return updatedOrderRes.rows?.[0] || lockedOrd;
+          });
+        }
+
+        // Authoritative order total strictly retrieved from database (after any coupon discount)
+        targetAmount = Number(ord.total_amount || 0);
         targetVendorId = targetVendorId || ord.vendor_id;
         targetCustomerName = targetCustomerName || ord.customer_name || 'Resident Customer';
         targetCustomerPhone = targetCustomerPhone || ord.customer_phone;
         storeName = ord.store_name || storeName;
+
+        if (targetAmount <= 0 && ord.coupon_code) {
+          return res.status(200).json({
+            success: true,
+            zero_payable: true,
+            payment_status: 'PAID',
+            payment_method: 'COUPON',
+            order_id: ord.order_id,
+            order_amount: 0,
+            coupon_code: ord.coupon_code,
+            discount_amount: Number(ord.discount_amount || 0),
+            message: `Order #${ord.order_id} is 100% covered by coupon "${ord.coupon_code}". No online payment required.`
+          });
+        }
       }
     }
 
@@ -191,6 +278,14 @@ async function createOrderPaymentSession(req, res) {
     });
   } catch (err) {
     console.error('❌ [CREATE ORDER PAYMENT SESSION ERROR]:', err);
+    if (err instanceof CouponError) {
+      return res.status(err.statusCode || 400).json({
+        success: false,
+        error: err.message,
+        code: err.errorCode,
+        details: err.details
+      });
+    }
     return res.status(500).json({
       success: false,
       error: 'Failed to create Cashfree payment session',

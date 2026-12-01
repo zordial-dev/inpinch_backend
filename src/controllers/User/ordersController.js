@@ -38,10 +38,11 @@ function buildWhatsAppOrderMessage({
   return lines.join('\n');
 }
 
-const { query } = require('../../models/db');
+const { query, withTransaction } = require('../../models/db');
 const { formatISTISO, formatISTReadable, formatISTTimeOnly } = require('../../utils/time');
 const cashfreeService = require('../../services/cashfreeService');
 const notificationService = require('../../services/notificationService');
+const { couponService, CouponError } = require('../../services/couponService');
 const {
   checkOrderPaymentEligibility,
   getVendorPaymentEligibility
@@ -73,8 +74,9 @@ async function getUserOrders(req, res) {
     const placeholders = matchedUserIds.map(() => '?').join(',');
     const ordersRes = await query(
       `SELECT o.order_id, o.user_id, o.vendor_id, o.customer_name, o.customer_phone,
-              v.store_name, v.logo as store_logo, o.total_amount, o.status, 
-              o.payment_status, o.refund_id, o.refund_amount, o.refund_status, o.refunded_at,
+              v.store_name, v.logo as store_logo, o.total_amount, o.subtotal_amount, o.delivery_charge,
+              o.coupon_code, o.discount_amount, o.status, 
+              o.payment_status, o.payment_method, o.refund_id, o.refund_amount, o.refund_status, o.refunded_at,
               COALESCE(o.created_at, o.order_timestamp) as created_at, s.society_name, o.delivery_address,
               COALESCE(o.remarks, '') as remarks,
               u.name as user_name, u.phone as user_phone,
@@ -194,9 +196,13 @@ async function getUserOrders(req, res) {
         buildingNumber: buildingNumber,
         flat: flatNumber,
         building: buildingNumber,
-        subtotal: subtotal,
+        subtotal: ord.subtotal_amount !== null && ord.subtotal_amount !== undefined ? Number(ord.subtotal_amount) : subtotal,
+        subtotal_amount: ord.subtotal_amount !== null && ord.subtotal_amount !== undefined ? Number(ord.subtotal_amount) : subtotal,
         tax: 0,
-        deliveryCharge: 0,
+        deliveryCharge: Number(ord.delivery_charge || 0),
+        delivery_charge: Number(ord.delivery_charge || 0),
+        coupon_code: ord.coupon_code || null,
+        discount_amount: Number(ord.discount_amount || 0),
         serviceCharge: serviceCharge,
         total: total,
         total_amount: total,
@@ -257,7 +263,8 @@ async function getVendorOrders(req, res) {
               COALESCE(NULLIF(o.customer_phone, ''), NULLIF(u.phone, ''), '') as phone, 
               COALESCE(NULLIF(o.delivery_address, ''), NULLIF(u.address, ''), '') as delivery_address,
               COALESCE(o.remarks, '') as remarks,
-              o.total_amount, o.status, o.created_at,
+              o.total_amount, o.subtotal_amount, o.delivery_charge, o.coupon_code, o.discount_amount,
+              o.status, o.created_at,
               COALESCE(NULLIF(o.payment_method, ''), 'COD') as payment_method
        FROM orders o
        LEFT JOIN users u ON o.user_id = u.user_id
@@ -307,9 +314,13 @@ async function getVendorOrders(req, res) {
         delivery_address: ord.delivery_address || '',
         flatNumber: flatNumber,
         buildingNumber: buildingNumber,
-        subtotal: subtotal,
+        subtotal: ord.subtotal_amount !== null && ord.subtotal_amount !== undefined ? Number(ord.subtotal_amount) : subtotal,
+        subtotal_amount: ord.subtotal_amount !== null && ord.subtotal_amount !== undefined ? Number(ord.subtotal_amount) : subtotal,
         tax: 0,
-        deliveryCharge: 0,
+        deliveryCharge: Number(ord.delivery_charge || 0),
+        delivery_charge: Number(ord.delivery_charge || 0),
+        coupon_code: ord.coupon_code || null,
+        discount_amount: Number(ord.discount_amount || 0),
         serviceCharge: serviceCharge,
         total: total,
         total_amount: total, // Backward compat
@@ -503,13 +514,20 @@ async function createOrder(req, res) {
     if (vendorRecord && vendorRecord.delivery_charge !== undefined && vendorRecord.delivery_charge !== null) {
       deliveryCharge = Math.max(0, parseFloat(vendorRecord.delivery_charge) || 0);
     }
-    const numTotal = Math.round((authoritativeSubtotal + deliveryCharge) * 100) / 100;
+    let discountAmount = 0;
+    let appliedCouponId = null;
+    let appliedCouponCode = null;
+    let numTotal = Math.round((authoritativeSubtotal + deliveryCharge) * 100) / 100;
 
     // Resolve customer name properly without defaulting to Rahul Sharma
     const rawCustomerName = req.body.customer_name || req.body.customerName || req.body.name || req.body.user_name || req.body.userName;
-    const rawPhone = req.body.phone || req.body.mobile || req.body.phone_number || req.body.user_phone;
+    const rawPhone = req.body.phone || req.body.mobile || req.body.phone_number || req.body.user_phone || req.body.customer_phone || req.user?.phone;
+    const rawCouponCode = req.body.coupon_code !== undefined ? req.body.coupon_code
+      : (req.body.couponCode !== undefined ? req.body.couponCode
+        : (req.body.promo_code !== undefined ? req.body.promo_code : req.body.promoCode));
+    const hasCouponCode = rawCouponCode !== undefined && rawCouponCode !== null && String(rawCouponCode).trim() !== '';
 
-    let resolvedUserId = user_id || null;
+    let resolvedUserId = user_id || req.user?.user_id || req.user?.id || null;
     let resolvedCustomerName = rawCustomerName || null;
     let userDbAddress = '';
 
@@ -568,8 +586,8 @@ async function createOrder(req, res) {
       }
     }
 
-    const paymentMethod = isCashfree ? 'CASHFREE' : 'COD';
-    const paymentStatus = 'PENDING';
+    let paymentMethod = isCashfree ? 'CASHFREE' : 'COD';
+    let paymentStatus = 'PENDING';
     const orderStatus = 'PLACED';
 
     const rawRemarks = String(
@@ -578,60 +596,114 @@ async function createOrder(req, res) {
       req.body.order_notes || req.body.order_note || req.body.comment || ''
     ).trim();
 
-    await query(
-      `INSERT INTO orders (
-         order_id, user_id, vendor_id, society_id, total_amount, status,
-         payment_status, payment_method, customer_phone, delivery_address, created_at, customer_name,
-         remarks
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        orderId,
-        resolvedUserId || 'usr_anonymous',
-        vendor_id,
-        society_id || null,
-        numTotal,
-        orderStatus,
-        paymentStatus,
-        paymentMethod,
-        rawPhone || null,
-        finalDeliveryAddress,
-        createdAt,
-        resolvedCustomerName,
-        rawRemarks
-      ]
-    ).catch(async () => {
-      return query(
-        `INSERT INTO orders (order_id, user_id, vendor_id, society_id, total_amount, status, delivery_address, created_at, customer_name, remarks)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    let couponValidation = null;
+    let zeroPayableViaCoupon = false;
+
+    await withTransaction(async (txQuery) => {
+      // 1. If a coupon code is applied, lock & validate coupon atomically inside this transaction
+      if (hasCouponCode) {
+        couponValidation = await couponService.validateCouponForOrder({
+          couponCode: rawCouponCode,
+          orderAmount: authoritativeSubtotal,
+          deliveryCharge,
+          userId: resolvedUserId,
+          customerPhone: rawPhone,
+          vendorId: vendor_id,
+          txQuery,
+          forUpdate: true
+        });
+        appliedCouponId = couponValidation.coupon_id;
+        appliedCouponCode = couponValidation.coupon_code;
+        discountAmount = couponValidation.discount_amount;
+        numTotal = couponValidation.final_payable_amount;
+
+        if (discountAmount > 0 && numTotal === 0) {
+          zeroPayableViaCoupon = true;
+          paymentStatus = 'PAID';
+          paymentMethod = 'COUPON';
+        }
+      }
+
+      // 2. Insert Order record with authoritative server-calculated subtotal, coupon discount, and final payable total
+      await txQuery(
+        `INSERT INTO orders (
+           order_id, user_id, vendor_id, society_id,
+           subtotal_amount, delivery_charge, coupon_id, coupon_code, discount_amount, total_amount,
+           status, payment_status, payment_method, paid_at, customer_phone, delivery_address, created_at, customer_name, remarks
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           resolvedUserId || 'usr_anonymous',
           vendor_id,
           society_id || null,
+          authoritativeSubtotal,
+          deliveryCharge,
+          appliedCouponId,
+          appliedCouponCode,
+          discountAmount,
           numTotal,
           orderStatus,
+          paymentStatus,
+          paymentMethod,
+          zeroPayableViaCoupon ? createdAt : null,
+          rawPhone || null,
           finalDeliveryAddress,
           createdAt,
           resolvedCustomerName,
           rawRemarks
         ]
-      ).catch(async () => {
-        return query(
-          `INSERT INTO orders (order_id, user_id, vendor_id, society_id, total_amount, status, delivery_address, created_at, customer_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      // 3. Insert Order Line Items
+      for (const pItem of populatedItems) {
+        const validItemId = pItem._resolvedItemId || Number(pItem.item_id);
+        await txQuery(
+          `INSERT INTO order_details (order_id, item_id, item_name, quantity, price, unit_price, item_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
             orderId,
-            resolvedUserId || 'usr_anonymous',
-            vendor_id,
-            society_id || null,
-            numTotal,
-            orderStatus,
-            finalDeliveryAddress,
-            createdAt,
-            resolvedCustomerName
+            validItemId,
+            pItem.item_name,
+            pItem.quantity,
+            pItem.price,
+            pItem.price,
+            Math.round(pItem.price * pItem.quantity * 100) / 100
           ]
         );
-      });
+      }
+
+      // 4. Atomically deduct stock for each ordered item (rolls back entire order + coupon on failure)
+      for (const pItem of populatedItems) {
+        const deductId = pItem._resolvedItemId || Number(pItem.item_id);
+        const deductQty = Number(pItem.quantity) || 1;
+        if (!deductId) continue;
+
+        const deductRes = await txQuery(
+          `UPDATE items 
+           SET stock = stock - ?,
+               in_stock = CASE WHEN (stock - ?) <= 0 THEN FALSE ELSE in_stock END
+           WHERE item_id = ? AND stock >= ?
+           RETURNING stock, in_stock`,
+          [deductQty, deductQty, deductId, deductQty]
+        );
+
+        if (deductRes.rows && deductRes.rows.length > 0) {
+          pItem.stock_remaining = Number(deductRes.rows[0].stock);
+        } else {
+          throw new Error(`Insufficient stock for '${pItem.item_name}' during checkout. Please review your cart.`);
+        }
+      }
+
+      // 5. Commit coupon redemption record and atomically increment coupon usage counter
+      if (hasCouponCode && couponValidation) {
+        await couponService.commitCouponRedemptionTx(txQuery, {
+          validationResult: couponValidation,
+          orderId,
+          vendorId: vendor_id,
+          userId: resolvedUserId,
+          customerPhone: rawPhone
+        });
+      }
     });
 
     // ── Save last address entered by user to database ─────────────────────────────
@@ -667,53 +739,6 @@ async function createOrder(req, res) {
       });
     }
 
-    for (const pItem of populatedItems) {
-      const validItemId = pItem._resolvedItemId || Number(pItem.item_id);
-
-      await query(
-        `INSERT INTO order_details (order_id, item_id, item_name, quantity, price, unit_price, item_total)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          orderId,
-          validItemId,
-          pItem.item_name,
-          pItem.quantity,
-          pItem.price,
-          pItem.price,
-          pItem.price * pItem.quantity
-        ]
-      ).catch((err) => console.error('Error inserting order detail:', err.message));
-    }
-
-    // ── Deduct stock atomically for each ordered item ──────────────────────────
-    for (const pItem of populatedItems) {
-      const deductId = pItem._resolvedItemId || Number(pItem.item_id);
-      const deductQty = Number(pItem.quantity) || 1;
-      if (!deductId) continue;
-
-      const deductRes = await query(
-        `UPDATE items 
-         SET stock = stock - ?,
-             in_stock = CASE WHEN (stock - ?) <= 0 THEN FALSE ELSE in_stock END
-         WHERE item_id = ? AND stock >= ?
-         RETURNING stock, in_stock`,
-        [deductQty, deductQty, deductId, deductQty]
-      ).catch(() => ({ rows: [] }));
-
-      if (deductRes.rows && deductRes.rows.length > 0) {
-        pItem.stock_remaining = Number(deductRes.rows[0].stock);
-      } else {
-        // Fallback update in case of concurrency or driver differences
-        await query(
-          `UPDATE items 
-           SET stock = GREATEST(0, stock - ?),
-               in_stock = CASE WHEN stock <= ? THEN FALSE ELSE in_stock END
-           WHERE item_id = ?`,
-          [deductQty, deductQty, deductId]
-        ).catch((err) => console.warn(`[Stock] Could not deduct stock for item ${deductId}:`, err.message));
-      }
-    }
-
 
     // Fetch vendor & society details for app order context
     const vendorRes = await query(`SELECT store_name, phone_number FROM vendors WHERE vendor_id = ?`, [vendor_id]);
@@ -726,9 +751,9 @@ async function createOrder(req, res) {
     const finalCustomerName = resolvedCustomerName || 'Resident Customer';
     const itemsCount = populatedItems.reduce((acc, item) => acc + (Number(item.quantity) || 1), 0);
 
-    // Initialize Cashfree session if user chose online payment
+    // Initialize Cashfree session if user chose online payment AND final payable > 0
     let cashfreeSession = null;
-    if (isCashfree) {
+    if (isCashfree && !zeroPayableViaCoupon && numTotal > 0) {
       const cashfreeService = require('../../services/cashfreeService');
       const cleanPhone = (rawPhone || '').replace(/\D/g, '');
       cashfreeSession = await cashfreeService.createUserToVendorPaymentSession({
@@ -756,9 +781,9 @@ async function createOrder(req, res) {
       }
     }
 
-    // Trigger instant Expo Push Notification & Socket alert to vendor app (for confirmed COD orders)
-    // For online payments (Cashfree), notification is triggered upon successful payment verification
-    if (req.body.skip_notification !== true && !isCashfree) {
+    // Trigger instant Expo Push Notification & Socket alert to vendor app (for confirmed COD or 100%-coupon orders)
+    // For online payments (Cashfree) with amount > 0, notification is triggered upon successful payment verification
+    if (req.body.skip_notification !== true && (!isCashfree || zeroPayableViaCoupon)) {
       const notificationService = require('../../services/notificationService');
       notificationService.notifyVendorNewOrder({
         vendor_id,
@@ -818,11 +843,20 @@ async function createOrder(req, res) {
 
     const responsePayload = {
       success: true,
-      message: isCashfree
-        ? (cashfreeSession?.success ? 'Order created. Please complete payment via Cashfree.' : 'Order created, but Cashfree payment session failed to initialize.')
-        : 'Order placed successfully via Cash on Delivery.',
+      message: zeroPayableViaCoupon
+        ? `Order placed successfully! Coupon "${appliedCouponCode}" covered 100% of the order amount.`
+        : (isCashfree
+          ? (cashfreeSession?.success ? 'Order created. Please complete payment via Cashfree.' : 'Order created, but Cashfree payment session failed to initialize.')
+          : 'Order placed successfully via Cash on Delivery.'),
       order_id: orderId,
+      subtotal_amount: authoritativeSubtotal,
+      original_amount: authoritativeSubtotal,
+      delivery_charge: deliveryCharge,
+      coupon_code: appliedCouponCode,
+      discount_amount: discountAmount,
       total_amount: numTotal,
+      final_amount: numTotal,
+      zero_payable: zeroPayableViaCoupon,
       merchant_id: Number(vendor_id),
       vendor_id: Number(vendor_id),
       status: orderStatus,
@@ -870,6 +904,10 @@ async function createOrder(req, res) {
         cashfree_order_id: cashfreeSession?.order_id || null,
         date: createdAt,
         created_at: createdAt,
+        subtotal_amount: authoritativeSubtotal,
+        delivery_charge: deliveryCharge,
+        coupon_code: appliedCouponCode,
+        discount_amount: discountAmount,
         total_amount: numTotal,
         items: populatedItems.map(i => ({
           item_id: Number(i.item_id || 1),
@@ -918,7 +956,16 @@ async function createOrder(req, res) {
     return res.status(201).json(responsePayload);
   } catch (err) {
     console.error('Error creating order:', err);
-    res.status(400).json({ error: err.message || 'Failed to place order' });
+    if (err instanceof CouponError) {
+      return res.status(err.statusCode || 400).json({
+        success: false,
+        error: err.message,
+        message: err.message,
+        code: err.errorCode,
+        details: err.details
+      });
+    }
+    res.status(400).json({ success: false, error: err.message || 'Failed to place order' });
   }
 }
 
@@ -1048,6 +1095,11 @@ async function updateOrderStatus(req, res) {
           [Number(ci.quantity), Number(ci.item_id)]
         ).catch(e => console.warn(`[Stock] Could not restore stock for item ${ci.item_id} on cancel:`, e.message));
       }
+
+      // Restore coupon usage if this cancelled order had redeemed a coupon
+      await couponService.reverseCouponRedemptionForOrder(id).catch(e => {
+        console.warn(`[Coupon] Could not reverse coupon redemption on status cancel for order ${id}:`, e.message);
+      });
 
     } else {
       await query(`UPDATE orders SET status = ? WHERE order_id = ?`, [targetStatus, id]);
@@ -1265,6 +1317,11 @@ async function cancelOrder(req, res) {
         [Number(ci.quantity), Number(ci.item_id)]
       ).catch(e => console.warn(`[Stock] Could not restore stock for item ${ci.item_id} on customer cancel:`, e.message));
     }
+
+    // Restore coupon usage if this cancelled order had redeemed a coupon
+    await couponService.reverseCouponRedemptionForOrder(id).catch(e => {
+      console.warn(`[Coupon] Could not reverse coupon redemption on customer cancel for order ${id}:`, e.message);
+    });
 
     // Notify vendor
     try {

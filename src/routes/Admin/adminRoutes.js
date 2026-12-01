@@ -2,7 +2,10 @@ const express = require('express');
 const router = express.Router();
 const adminController = require('../../controllers/Admin/adminController');
 const adminPanelController = require('../../controllers/Admin/adminPanelController');
-const { authenticateAdminToken } = require('../../middleware/adminAuth');
+const couponController = require('../../controllers/Admin/couponController');
+const { authenticateAdminToken, requireSuperAdmin } = require('../../middleware/adminAuth');
+const { validateRequest } = require('../../middleware/validate');
+const { createCouponSchema, updateCouponSchema } = require('../../schemas/couponSchema');
 
 // ── Public Auth Endpoints ─────────────────────────────────────────────
 router.post('/login', adminPanelController.login);
@@ -94,11 +97,25 @@ router.post('/orders/:id/flag-audit', adminPanelController.flagOrderAudit);
 router.get('/payments/transactions', adminPanelController.getPaymentTransactions);
 router.post('/payments/refund', adminPanelController.processRefund);
 
-// ── Promotions ───────────────────────────────────────────────────────
-router.get('/promotions', adminPanelController.listPromotions);
-router.post('/promotions', adminPanelController.createPromotion);
-router.put('/promotions/:id', adminPanelController.updatePromotion);
-router.delete('/promotions/:id', adminPanelController.deletePromotion);
+// ── Promotions & Coupons (Super Admin Only) ──────────────────────────
+router.get('/coupons/redemptions', requireSuperAdmin, couponController.listRedemptions);
+router.get('/coupons', requireSuperAdmin, couponController.listCoupons);
+router.post('/coupons', requireSuperAdmin, validateRequest(createCouponSchema), couponController.createCoupon);
+router.get('/coupons/:id', requireSuperAdmin, couponController.getCouponById);
+router.get('/coupons/:id/redemptions', requireSuperAdmin, couponController.listRedemptions);
+router.put('/coupons/:id', requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/coupons/:id', requireSuperAdmin, validateRequest(updateCouponSchema), couponController.updateCoupon);
+router.patch('/coupons/:id/status', requireSuperAdmin, couponController.updateCouponStatus);
+router.post('/coupons/:id/status', requireSuperAdmin, couponController.updateCouponStatus);
+router.post('/coupons/:id/activate', requireSuperAdmin, couponController.updateCouponStatus);
+router.post('/coupons/:id/deactivate', requireSuperAdmin, couponController.updateCouponStatus);
+router.post('/coupons/:id/toggle-status', requireSuperAdmin, couponController.updateCouponStatus);
+router.delete('/coupons/:id', requireSuperAdmin, couponController.deleteCoupon);
+
+router.get('/promotions', requireSuperAdmin, adminPanelController.listPromotions);
+router.post('/promotions', requireSuperAdmin, validateRequest(createCouponSchema), adminPanelController.createPromotion);
+router.put('/promotions/:id', requireSuperAdmin, validateRequest(updateCouponSchema), adminPanelController.updatePromotion);
+router.delete('/promotions/:id', requireSuperAdmin, adminPanelController.deletePromotion);
 
 // ── Sub-Admins ───────────────────────────────────────────────────────
 router.get(['/sub-admins', '/subadmins'], adminPanelController.listSubAdmins);

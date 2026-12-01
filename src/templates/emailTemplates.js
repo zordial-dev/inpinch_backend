@@ -96,9 +96,9 @@ function subscriptionExpiryTemplate({ vendor_name, store_name, end_date, daysLef
     <div style="background-color: #FAF9F6; border-radius: 10px; border: 1px solid #E0D5C3; padding: 16px 20px; margin: 20px 0; font-size: 13px;">
       <table width="100%" cellpadding="6" style="border-collapse: collapse;">
         <tr><td style="color: #787F8C;">Store Name:</td><td style="font-weight: bold;">${store_name}</td></tr>
-        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">Annual Merchant Subscription (1 Year)</td></tr>
+        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">Monthly Merchant Subscription (1 Month)</td></tr>
         <tr><td style="color: #787F8C;">Expiry Date:</td><td style="font-weight: bold; color: ${headerColor};">${end_date || 'N/A'}</td></tr>
-        <tr><td style="color: #787F8C;">Renewal Cost:</td><td style="font-weight: bold; color: #166534;">₹5,999 / year</td></tr>
+        <tr><td style="color: #787F8C;">Renewal Cost:</td><td style="font-weight: bold; color: #166534;">₹499 / month</td></tr>
       </table>
     </div>
     <p style="font-size: 13px; color: #666; line-height: 1.5;">
@@ -114,16 +114,16 @@ function subscriptionExpiryTemplate({ vendor_name, store_name, end_date, daysLef
 /**
  * 4. Subscription Renewal Success Template
  */
-function renewalSuccessTemplate({ vendor_name, store_name, end_date, amount = 5999.00, transaction_id }) {
+function renewalSuccessTemplate({ vendor_name, store_name, end_date, amount = 499.00, transaction_id }) {
   const content = `
     <p style="font-size: 14px; line-height: 1.6; color: #444;">Dear <strong>${vendor_name}</strong>,</p>
-    <p style="font-size: 14px; line-height: 1.6; color: #444;">Your subscription for <strong>${store_name}</strong> has been successfully renewed for 1 full year! Your shop is live and visible to all local resident customers on the InPinch user portal.</p>
+    <p style="font-size: 14px; line-height: 1.6; color: #444;">Your subscription for <strong>${store_name}</strong> has been successfully renewed! Your shop is live and visible to all local resident customers on the InPinch user portal.</p>
     <div style="background-color: #FAF9F6; border-radius: 10px; border: 1px solid #E0D5C3; padding: 18px 20px; margin: 20px 0; font-size: 13px;">
       <table width="100%" cellpadding="6" style="border-collapse: collapse;">
         <tr><td style="color: #787F8C;">Store Name:</td><td style="font-weight: bold;">${store_name}</td></tr>
-        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">Annual Merchant Subscription</td></tr>
+        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">Monthly Merchant Subscription</td></tr>
         <tr><td style="color: #787F8C;">Active Until:</td><td style="font-weight: bold; color: #166534;">${end_date}</td></tr>
-        <tr><td style="color: #787F8C;">Amount Paid:</td><td style="font-weight: bold;">₹${parseFloat(amount || 5999).toFixed(2)}</td></tr>
+        <tr><td style="color: #787F8C;">Amount Paid:</td><td style="font-weight: bold;">₹${parseFloat(amount ?? 499).toFixed(2)}</td></tr>
         <tr><td style="color: #787F8C;">Payment Method:</td><td style="font-weight: bold;">Online Payment</td></tr>
         <tr><td style="color: #787F8C;">Transaction Reference:</td><td style="font-family: monospace; font-size: 12px;">${transaction_id}</td></tr>
       </table>

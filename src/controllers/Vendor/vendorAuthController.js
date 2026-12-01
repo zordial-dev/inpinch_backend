@@ -400,7 +400,7 @@ async function registerVendor(req, res) {
     }
     if (!selectedPlan) {
       const defaultPlanRes = await query(`SELECT * FROM plans WHERE is_active = TRUE ORDER BY sort_order ASC, plan_id ASC LIMIT 1`);
-      selectedPlan = defaultPlanRes.rows?.[0] || { plan_id: 1, plan_code: 'MONTHLY_TEST_2', name: 'Monthly Merchant Plan', price: 1.00, duration_days: 30, billing_interval: 'MONTHLY' };
+      selectedPlan = defaultPlanRes.rows?.[0] || { plan_id: null, plan_code: 'MONTHLY_TEST_2', name: 'Monthly Merchant Plan', price: 499.00, duration_days: 30, billing_interval: 'MONTHLY' };
     }
 
     // 2. Subscription is optional during registration. Generate Cashfree payment session only if explicitly requested.
