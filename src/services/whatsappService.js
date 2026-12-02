@@ -286,6 +286,29 @@ function formatCurrency(amount) {
 }
 
 /**
+ * Formats a YYYY-MM-DD date string or Date object into readable IST date: "28 Nov 2026"
+ */
+function formatExpiryDateDisplay(dateInput) {
+  if (!dateInput) return 'Upcoming';
+  const str = String(dateInput).trim();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const year = isoMatch[1];
+    const monthIdx = parseInt(isoMatch[2], 10) - 1;
+    const day = isoMatch[3];
+    if (monthIdx >= 0 && monthIdx < 12) {
+      return `${day} ${months[monthIdx]} ${year}`;
+    }
+  }
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) return str;
+  const ist = new Date(d.getTime() + (5 * 60 + 30) * 60 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(ist.getUTCDate())} ${months[ist.getUTCMonth()]} ${ist.getUTCFullYear()}`;
+}
+
+/**
  * Formats a Date object or timestamp into standard IST string: "26 Nov 2026, 03:00 PM"
  */
 function formatDateTimeIST(dateInput) {
@@ -451,12 +474,17 @@ async function sendWhatsAppTemplate(phone, templateName, components, options = {
 
     const data = response.data;
     const messageId = data?.messages?.[0]?.id || 'unknown';
+    const messageStatus = data?.messages?.[0]?.message_status || 'accepted';
 
     console.log(`✅ [WHATSAPP TEMPLATE SUCCESS] Message sent to ${masked}. Message ID: ${messageId}`);
 
     return {
       success: true,
+      httpStatus: response.status || 200,
+      messageStatus,
       messageId,
+      templateName,
+      language: languageCode,
       recipient: cleanPhone,
       provider: 'whatsapp_cloud_api',
       maskedPhone: masked,
@@ -475,7 +503,7 @@ async function sendWhatsAppTemplate(phone, templateName, components, options = {
       fbMessage,
       status >= 400 && status < 500 ? (status === 401 ? 503 : 400) : 502,
       `WHATSAPP_${fbCode}`,
-      { fbCode, fbSubcode, fbMessage }
+      { fbCode, fbSubcode, fbMessage, upstreamStatus: status }
     );
   }
 }
@@ -658,6 +686,7 @@ module.exports = {
   formatOrderId,
   formatCurrency,
   formatDateTimeIST,
+  formatExpiryDateDisplay,
   formatItemsSummary,
   formatAddressSummary,
   verifyWebhookSignature,

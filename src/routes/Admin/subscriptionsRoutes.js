@@ -44,6 +44,10 @@ router.post('/coupons/generate', authenticateAdminToken, requireSuperAdmin, subs
 // POST /api/subscriptions/trigger-reminders - Run expiry reminder email checks (Admin Only)
 router.post('/trigger-reminders', authenticateAdminToken, requirePower('SUBSCRIPTIONS'), subscriptionController.triggerReminders.bind(subscriptionController));
 
+// POST /api/subscriptions/:subscriptionId/send-expiry-reminder - Send manual WhatsApp expiry reminder (Super Admin Only)
+router.post('/:subscriptionId/send-expiry-reminder', authenticateAdminToken, requireSuperAdmin, adminPanelController.sendSubscriptionExpiryReminder);
+router.get('/:subscriptionId/expiry-reminders', authenticateAdminToken, requireSuperAdmin, adminPanelController.listSubscriptionExpiryReminders);
+
 // ── Admin Subscriptions & Analytics Endpoints ──────────────────────
 // GET /api/subscriptions - List Subscription Records
 router.get('/', authenticateAdminToken, adminPanelController.listSubscriptions);

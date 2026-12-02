@@ -1,5 +1,6 @@
 'use strict';
-const { verifyWebhookSignature, getConfig } = require('../services/whatsappService');
+const { verifyWebhookSignature, getConfig, maskPhone } = require('../services/whatsappService');
+const { query } = require('../models/db');
 
 /**
  * Controller for Meta WhatsApp Cloud API Webhooks
@@ -73,9 +74,27 @@ function handleWhatsAppWebhook(req, res) {
 
               if (deliveryStatus === 'failed') {
                 const errors = status.errors || [];
-                console.error(`❌ [WHATSAPP DELIVERY FAILED] Msg ID: ${msgId} to recipient ${recipientId}. Errors:`, errors);
+                const errSummary = errors.map(e => `${e.code || 'ERR'}: ${e.title || e.message || 'Delivery failed'}`).join('; ') || 'WhatsApp delivery failed';
+                console.error(`❌ [WHATSAPP DELIVERY FAILED] Msg ID: ${msgId} to recipient ${maskPhone(recipientId)}. Errors:`, errors);
+                if (msgId) {
+                  query(
+                    `UPDATE subscription_reminder_logs
+                     SET status = 'FAILED', delivery_status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP
+                     WHERE meta_message_id = ?`,
+                    [errSummary.slice(0, 1000), msgId]
+                  ).catch(() => {});
+                }
               } else {
                 console.log(`🔔 [WHATSAPP DELIVERY STATUS] Msg ID: ${msgId} | Status: ${deliveryStatus} | Timestamp: ${timestamp}`);
+                if (msgId && ['sent', 'delivered', 'read'].includes(String(deliveryStatus).toLowerCase())) {
+                  const mappedStatus = String(deliveryStatus).toUpperCase();
+                  query(
+                    `UPDATE subscription_reminder_logs
+                     SET status = ?, delivery_status = ?, updated_at = CURRENT_TIMESTAMP
+                     WHERE meta_message_id = ?`,
+                    [mappedStatus, String(deliveryStatus).toLowerCase(), msgId]
+                  ).catch(() => {});
+                }
               }
             }
           }

@@ -445,6 +445,27 @@ CREATE TABLE IF NOT EXISTS subscription_upgrades (
     activated_at TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS subscription_reminder_logs (
+    id BIGSERIAL PRIMARY KEY,
+    subscription_id BIGINT NOT NULL REFERENCES subscriptions(subscription_id) ON DELETE CASCADE,
+    vendor_id BIGINT NOT NULL REFERENCES vendors(vendor_id) ON DELETE CASCADE,
+    masked_whatsapp_number VARCHAR(30) NOT NULL,
+    template_name VARCHAR(100) NOT NULL,
+    template_language VARCHAR(20) NOT NULL DEFAULT 'en_US',
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'SENT', 'DELIVERED', 'READ', 'FAILED')),
+    meta_message_id VARCHAR(255),
+    delivery_status VARCHAR(50),
+    http_status INT,
+    failure_reason TEXT,
+    initiated_by_admin_id VARCHAR(100),
+    initiated_by_admin_email VARCHAR(255),
+    subscription_end_date DATE,
+    request_idempotency_key VARCHAR(150),
+    sent_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS cms_pages (
     page_id BIGSERIAL PRIMARY KEY,
     slug VARCHAR(100) UNIQUE NOT NULL,

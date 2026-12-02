@@ -2388,6 +2388,45 @@ async function getFinancialStats(req, res) {
   }
 }
 async function renewSubscription(req, res) { return respond(res, 200, {}, 'Subscription renewed.'); }
+async function sendSubscriptionExpiryReminder(req, res) {
+  try {
+    const subscriptionService = require('../../services/subscriptionService');
+    const subscriptionId = req.params.subscriptionId || req.params.id || req.body?.subscription_id;
+    const idempotencyKey = req.headers['x-idempotency-key'] || req.body?.idempotency_key || req.body?.idempotencyKey || null;
+    const customNote = req.body?.note || req.body?.custom_note || req.body?.message || null;
+    const reminderWindowDays = req.body?.reminder_window_days ?? req.query?.reminder_window_days ?? null;
+
+    const result = await subscriptionService.sendManualExpiryReminder({
+      subscriptionId,
+      adminUser: req.user,
+      idempotencyKey,
+      customNote,
+      reminderWindowDays
+    });
+
+    return respond(res, 200, result, `WhatsApp expiry reminder sent successfully for subscription #${result.subscription_id}.`);
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      code: status,
+      status: 'error',
+      success: false,
+      message: err.message || 'Failed to send WhatsApp expiry reminder.',
+      error_code: err.errorCode || 'REMINDER_SEND_FAILED',
+      ...(err.details ? { details: err.details } : {})
+    });
+  }
+}
+async function listSubscriptionExpiryReminders(req, res) {
+  try {
+    const subscriptionService = require('../../services/subscriptionService');
+    const subscriptionId = req.params.subscriptionId || req.params.id;
+    const logs = await subscriptionService.getSubscriptionReminderLogs(subscriptionId);
+    return respond(res, 200, logs, 'Subscription expiry reminder logs retrieved successfully.');
+  } catch (err) {
+    return sendStandardError(res, err.statusCode || 400, err.message || 'Failed to fetch reminder logs.', err.errorCode || 'REMINDER_LOGS_ERROR');
+  }
+}
 async function cancelSubscription(req, res) {
   try {
     const subscriptionService = require('../../services/subscriptionService');
@@ -2941,6 +2980,8 @@ module.exports = {
   getFinancialStats,
   getSubscriptionPlansAdmin,
   renewSubscription,
+  sendSubscriptionExpiryReminder,
+  listSubscriptionExpiryReminders,
   cancelSubscription,
   getInvoicePreview,
 
