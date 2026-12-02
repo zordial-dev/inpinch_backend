@@ -1690,6 +1690,355 @@ class SubscriptionService {
       };
     });
   }
+
+  /**
+   * 12. MANUAL SUPER ADMIN WHATSAPP EXPIRY REMINDER
+   * Validates eligibility (ACTIVE & approaching expiry), strict registered WhatsApp number,
+   * prevents accidental duplicates while permitting retries after failed sends,
+   * dispatches approved Meta template "inpinch_subscription_expiry" (en_US),
+   * and logs the attempt in subscription_reminder_logs without mutating subscription dates/payments.
+   */
+  async sendManualExpiryReminder({
+    subscriptionId,
+    adminUser = {},
+    idempotencyKey = null,
+    customNote = null,
+    reminderWindowDays = null,
+    options = {}
+  } = {}) {
+    const {
+      sendSubscriptionExpiryMerchantWhatsApp,
+      normalizeWhatsAppPhone,
+      maskPhone,
+      formatExpiryDateDisplay
+    } = require('./whatsappService');
+
+    const buildError = (message, statusCode = 400, errorCode = 'REMINDER_ERROR', details = null) => {
+      const err = new Error(message);
+      err.statusCode = statusCode;
+      err.errorCode = errorCode;
+      err.details = details;
+      return err;
+    };
+
+    const subId = Number(subscriptionId);
+    if (!subscriptionId || !Number.isInteger(subId) || subId <= 0) {
+      throw buildError('Valid numeric subscriptionId is required.', 400, 'INVALID_SUBSCRIPTION_ID');
+    }
+
+    const configuredWindow = Number(reminderWindowDays ?? process.env.SUBSCRIPTION_REMINDER_WINDOW_DAYS ?? 7);
+    const windowDays = Number.isFinite(configuredWindow) && configuredWindow >= 0 ? configuredWindow : 7;
+
+    const subRes = await query(
+      `SELECT s.subscription_id, s.vendor_id, s.plan_id, s.plan_name, s.status,
+              TO_CHAR(s.start_date, 'YYYY-MM-DD') as start_date_str,
+              TO_CHAR(s.end_date, 'YYYY-MM-DD') as end_date_str,
+              s.cancelled_at,
+              v.vendor_name, v.owner_name, v.store_name, v.whatsapp_number, v.status as vendor_status,
+              p.name as db_plan_name
+       FROM subscriptions s
+       JOIN vendors v ON s.vendor_id = v.vendor_id
+       LEFT JOIN plans p ON s.plan_id = p.plan_id
+       WHERE s.subscription_id = ?
+       LIMIT 1`,
+      [subId]
+    );
+
+    if (!subRes.rows || subRes.rows.length === 0) {
+      throw buildError(`Subscription #${subId} not found.`, 404, 'SUBSCRIPTION_NOT_FOUND');
+    }
+
+    const sub = subRes.rows[0];
+    const subStatus = String(sub.status || '').toUpperCase();
+
+    if (subStatus === 'CANCELLED' || sub.cancelled_at) {
+      throw buildError(`Subscription #${subId} is cancelled and not eligible for an expiry reminder.`, 400, 'SUBSCRIPTION_CANCELLED');
+    }
+
+    const daysLeft = this.calculateDaysLeft(sub.end_date_str);
+    if (subStatus === 'EXPIRED' || !sub.end_date_str || daysLeft < 0) {
+      throw buildError(`Subscription #${subId} has already expired (${sub.end_date_str || 'unknown'}). Reminders cannot be sent to expired subscriptions.`, 400, 'SUBSCRIPTION_EXPIRED');
+    }
+
+    if (subStatus !== 'ACTIVE') {
+      throw buildError(`Subscription #${subId} has status "${subStatus}". Expiry reminders can only be sent for ACTIVE subscriptions.`, 400, 'SUBSCRIPTION_INACTIVE');
+    }
+
+    if (daysLeft > windowDays) {
+      throw buildError(
+        `Subscription #${subId} is not approaching expiry (${daysLeft} days remaining; eligible within ${windowDays} days of expiry).`,
+        400,
+        'SUBSCRIPTION_NOT_ELIGIBLE',
+        { days_left: daysLeft, reminder_window_days: windowDays, end_date: sub.end_date_str }
+      );
+    }
+
+    // Strict check on merchant's registered WhatsApp number
+    const rawWa = String(sub.whatsapp_number || '').trim();
+    const normalizedPhone = normalizeWhatsAppPhone(rawWa);
+    const hasValidWa = Boolean(
+      rawWa &&
+      normalizedPhone.length >= 10 &&
+      normalizedPhone.length <= 15 &&
+      !/^0+$/.test(normalizedPhone) &&
+      !/^910+$/.test(normalizedPhone)
+    );
+    if (!hasValidWa) {
+      throw buildError(
+        `Merchant "${sub.store_name || sub.vendor_id}" does not have a valid registered WhatsApp number.`,
+        400,
+        'MISSING_WHATSAPP_NUMBER',
+        { vendor_id: Number(sub.vendor_id) }
+      );
+    }
+
+    const TEMPLATE_NAME = 'inpinch_subscription_expiry';
+    const TEMPLATE_LANGUAGE = 'en_US';
+    const maskedPhone = maskPhone(normalizedPhone);
+    const todayIST = this.getTodayIST();
+    const cleanIdemKey = idempotencyKey ? String(idempotencyKey).trim().slice(0, 150) : null;
+    const adminIdStr = adminUser?.id !== undefined && adminUser?.id !== null ? String(adminUser.id) : null;
+    const adminEmailStr = adminUser?.email ? String(adminUser.email) : null;
+
+    // Duplicate prevention & pending audit log inside transaction with row-level lock
+    const pendingLog = await withTransaction(async (txQuery) => {
+      await txQuery(`SELECT subscription_id FROM subscriptions WHERE subscription_id = ? FOR UPDATE`, [subId]);
+
+      const inFlightRes = await txQuery(
+        `SELECT id, created_at FROM subscription_reminder_logs
+         WHERE subscription_id = ?
+           AND status = 'PENDING'
+           AND created_at >= NOW() - INTERVAL '2 minutes'
+         ORDER BY id DESC LIMIT 1`,
+        [subId]
+      );
+      if (inFlightRes.rows && inFlightRes.rows.length > 0) {
+        throw buildError(
+          'An expiry reminder request is already in progress for this subscription.',
+          409,
+          'DUPLICATE_REMINDER_IN_PROGRESS',
+          { existing_log_id: Number(inFlightRes.rows[0].id) }
+        );
+      }
+
+      if (cleanIdemKey) {
+        const idemRes = await txQuery(
+          `SELECT id, status, meta_message_id, sent_at FROM subscription_reminder_logs
+           WHERE request_idempotency_key = ?
+             AND status IN ('SENT', 'DELIVERED', 'READ')
+           ORDER BY id DESC LIMIT 1`,
+          [cleanIdemKey]
+        );
+        if (idemRes.rows && idemRes.rows.length > 0) {
+          const prev = idemRes.rows[0];
+          throw buildError(
+            `Duplicate expiry reminder prevented (already sent with message ID ${prev.meta_message_id || prev.id}).`,
+            409,
+            'DUPLICATE_REMINDER_PREVENTED',
+            { existing_log_id: Number(prev.id), meta_message_id: prev.meta_message_id, sent_at: prev.sent_at, status: prev.status }
+          );
+        }
+      }
+
+      const sameDayRes = await txQuery(
+        `SELECT id, status, meta_message_id, sent_at FROM subscription_reminder_logs
+         WHERE subscription_id = ?
+           AND status IN ('SENT', 'DELIVERED', 'READ')
+           AND (subscription_end_date IS NULL OR TO_CHAR(subscription_end_date, 'YYYY-MM-DD') = ?)
+           AND TO_CHAR(COALESCE(sent_at, created_at) AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') = ?
+         ORDER BY id DESC LIMIT 1`,
+        [subId, sub.end_date_str, todayIST]
+      );
+      if (sameDayRes.rows && sameDayRes.rows.length > 0) {
+        const prev = sameDayRes.rows[0];
+        throw buildError(
+          `An expiry reminder was already sent today for subscription #${subId}. Duplicate reminder prevented.`,
+          409,
+          'DUPLICATE_REMINDER_PREVENTED',
+          { existing_log_id: Number(prev.id), meta_message_id: prev.meta_message_id, sent_at: prev.sent_at, status: prev.status }
+        );
+      }
+
+      const insRes = await txQuery(
+        `INSERT INTO subscription_reminder_logs (
+           subscription_id, vendor_id, masked_whatsapp_number,
+           template_name, template_language, status,
+           initiated_by_admin_id, initiated_by_admin_email,
+           subscription_end_date, request_idempotency_key,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?::date, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         RETURNING id, created_at`,
+        [
+          subId,
+          Number(sub.vendor_id),
+          maskedPhone,
+          TEMPLATE_NAME,
+          TEMPLATE_LANGUAGE,
+          adminIdStr,
+          adminEmailStr,
+          sub.end_date_str,
+          cleanIdemKey
+        ]
+      );
+      return insRes.rows[0];
+    });
+
+    const reminderLogId = Number(pendingLog.id);
+
+    // Exact placeholder mapping for Meta approved template "inpinch_subscription_expiry" (en_US):
+    // "Hello {{1}}, this is an important update regarding your store {{2}} on InPinch.
+    //  Your merchant subscription plan for {{3}} is currently {{4}}.
+    //  The scheduled expiry date for your plan is {{5}}.
+    //  Please note: {{6}}. Thank you for partnering with InPinch!"
+    const merchantName = String(sub.owner_name || sub.vendor_name || 'Merchant').trim();
+    const storeName = String(sub.store_name || 'InPinch Store').trim();
+    const planName = String(sub.plan_name || sub.db_plan_name || 'Monthly Merchant Plan').trim();
+    const statusLabel = 'ACTIVE';
+    const expiryDateDisplay = formatExpiryDateDisplay(sub.end_date_str);
+    const renewalNote = customNote && String(customNote).trim()
+      ? String(customNote).trim()
+      : (daysLeft === 0
+        ? 'Your subscription expires today. Please renew on your merchant portal to keep your store active'
+        : daysLeft === 1
+          ? 'Your subscription expires tomorrow. Please renew on your merchant portal to avoid store deactivation'
+          : `Your subscription expires in ${daysLeft} days. Please renew on your merchant portal to avoid store deactivation`);
+
+    try {
+      const waResult = await sendSubscriptionExpiryMerchantWhatsApp({
+        merchantPhone: normalizedPhone,
+        vendorName: merchantName,
+        storeName,
+        planName,
+        status: statusLabel,
+        endDate: expiryDateDisplay,
+        dynamicText: renewalNote,
+        options: {
+          ...options,
+          templateName: TEMPLATE_NAME,
+          language: TEMPLATE_LANGUAGE
+        }
+      });
+
+      if (!waResult || waResult.bypassed || !waResult.success) {
+        const bypassReason = waResult?.reason || 'WhatsApp template dispatch was bypassed by configuration.';
+        await query(
+          `UPDATE subscription_reminder_logs
+           SET status = 'FAILED', delivery_status = 'failed', http_status = 503,
+               failure_reason = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [bypassReason, reminderLogId]
+        ).catch(() => {});
+
+        throw buildError(
+          bypassReason,
+          503,
+          'WHATSAPP_TEMPLATE_DISABLED',
+          { reminder_log_id: reminderLogId, template_name: TEMPLATE_NAME, masked_whatsapp_number: maskedPhone }
+        );
+      }
+
+      const metaMessageId = waResult.messageId || null;
+      const deliveryStatus = waResult.messageStatus || 'accepted';
+      const httpStatus = Number(waResult.httpStatus || 200);
+
+      const updRes = await query(
+        `UPDATE subscription_reminder_logs
+         SET status = 'SENT',
+             meta_message_id = ?,
+             delivery_status = ?,
+             http_status = ?,
+             failure_reason = NULL,
+             sent_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?
+         RETURNING sent_at`,
+        [metaMessageId, deliveryStatus, httpStatus, reminderLogId]
+      );
+
+      return {
+        success: true,
+        reminder_log_id: reminderLogId,
+        subscription_id: subId,
+        vendor_id: Number(sub.vendor_id),
+        store_name: storeName,
+        masked_whatsapp_number: maskedPhone,
+        template_name: TEMPLATE_NAME,
+        template_language: TEMPLATE_LANGUAGE,
+        whatsapp_api_status: httpStatus,
+        delivery_status: deliveryStatus,
+        meta_message_id: metaMessageId,
+        status: 'SENT',
+        days_left: daysLeft,
+        expiry_date: sub.end_date_str,
+        sent_at: updRes.rows?.[0]?.sent_at || new Date().toISOString(),
+        initiated_by_admin_id: adminIdStr,
+        variables: {
+          1: merchantName,
+          2: storeName,
+          3: planName,
+          4: statusLabel,
+          5: expiryDateDisplay,
+          6: renewalNote
+        }
+      };
+    } catch (err) {
+      if (err.errorCode === 'WHATSAPP_TEMPLATE_DISABLED') {
+        throw err;
+      }
+
+      const upstreamStatus = Number(err.details?.upstreamStatus || err.statusCode || 502);
+      const failureReason = String(err.details?.fbMessage || err.message || 'Meta WhatsApp API failure').slice(0, 1000);
+
+      await query(
+        `UPDATE subscription_reminder_logs
+         SET status = 'FAILED',
+             delivery_status = 'failed',
+             http_status = ?,
+             failure_reason = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [upstreamStatus, failureReason, reminderLogId]
+      ).catch(() => {});
+
+      throw buildError(
+        err.message || 'Failed to send WhatsApp expiry reminder via Meta Cloud API.',
+        err.statusCode || 502,
+        err.errorCode || 'WHATSAPP_API_FAILURE',
+        {
+          reminder_log_id: reminderLogId,
+          subscription_id: subId,
+          vendor_id: Number(sub.vendor_id),
+          masked_whatsapp_number: maskedPhone,
+          template_name: TEMPLATE_NAME,
+          whatsapp_api_status: upstreamStatus,
+          retryable: true,
+          meta_error: err.details || null
+        }
+      );
+    }
+  }
+
+  /**
+   * Retrieve expiry reminder attempt history for a subscription.
+   */
+  async getSubscriptionReminderLogs(subscriptionId) {
+    const subId = Number(subscriptionId);
+    if (!subscriptionId || !Number.isInteger(subId) || subId <= 0) {
+      throw new Error('Valid subscriptionId is required');
+    }
+
+    const res = await query(
+      `SELECT id, subscription_id, vendor_id, masked_whatsapp_number, template_name, template_language,
+              status, meta_message_id, delivery_status, http_status, failure_reason,
+              initiated_by_admin_id, initiated_by_admin_email, subscription_end_date,
+              sent_at, created_at, updated_at
+       FROM subscription_reminder_logs
+       WHERE subscription_id = ?
+       ORDER BY id DESC`,
+      [subId]
+    );
+    return res.rows || [];
+  }
 }
 
 module.exports = new SubscriptionService();

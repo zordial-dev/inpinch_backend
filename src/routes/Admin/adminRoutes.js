@@ -85,6 +85,8 @@ router.delete('/users/:id', adminPanelController.deleteUser);
 // ── Subscriptions ────────────────────────────────────────────────────
 router.get('/subscriptions', adminPanelController.listSubscriptions);
 router.get('/subscriptions/stats', adminPanelController.getFinancialStats);
+router.post('/subscriptions/:subscriptionId/send-expiry-reminder', requireSuperAdmin, adminPanelController.sendSubscriptionExpiryReminder);
+router.get('/subscriptions/:subscriptionId/expiry-reminders', requireSuperAdmin, adminPanelController.listSubscriptionExpiryReminders);
 router.post('/subscriptions/renew', adminPanelController.renewSubscription);
 router.post('/subscriptions/:id/renew', adminPanelController.renewSubscription);
 router.post('/subscriptions/cancel', adminPanelController.cancelSubscription);
