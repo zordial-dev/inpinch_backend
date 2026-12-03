@@ -192,4 +192,14 @@ router.get('/config', adminPanelController.getPlatformConfig);
 router.put('/config', adminPanelController.updateBrandingConfig);
 router.post('/config', adminPanelController.updateBrandingConfig);
 
+// ── Platform Commission, Settlement & Merchant Bank Verification ─────────────
+router.patch('/vendors/:vendorId/verify-bank', adminPanelController.verifyVendorBankDetails);
+router.put('/vendors/:vendorId/verify-bank', adminPanelController.verifyVendorBankDetails);
+router.get('/orders/:orderId/commission-breakdown', adminPanelController.getOrderCommissionBreakdownAdmin);
+router.get('/merchants/:vendorId/settlements', adminPanelController.getMerchantSettlementDetailsAdmin);
+router.get('/vendors/:vendorId/settlements', adminPanelController.getMerchantSettlementDetailsAdmin);
+router.get('/commission/report', adminPanelController.getPlatformCommissionReportAdmin);
+router.get('/commission/config', adminPanelController.getCommissionConfigAdmin);
+router.put('/commission/config', adminPanelController.updateCommissionConfigAdmin);
+
 module.exports = router;

@@ -261,6 +261,18 @@ router.post('/:vendorId/create-payment-session', authenticateToken, requireVendo
 router.post('/:vendorId/verify-subscription', authenticateToken, requireVendorOwner, subscriptionController.verifyPayment.bind(subscriptionController));
 router.post('/:vendorId/verify-payment', authenticateToken, requireVendorOwner, subscriptionController.verifyPayment.bind(subscriptionController));
 
+// Merchant Bank Details, Payout Eligibility & Settlements
+router.get('/bank-details', authenticateToken, requireVendor, vendorPanelController.getBankDetails);
+router.post('/bank-details', authenticateToken, requireVendor, vendorPanelController.saveBankDetails);
+router.put('/bank-details', authenticateToken, requireVendor, vendorPanelController.saveBankDetails);
+router.get('/:vendorId/bank-details', authenticateToken, requireVendorOwner, vendorPanelController.getBankDetails);
+router.post('/:vendorId/bank-details', authenticateToken, requireVendorOwner, vendorPanelController.saveBankDetails);
+router.put('/:vendorId/bank-details', authenticateToken, requireVendorOwner, vendorPanelController.saveBankDetails);
+router.get('/payout-eligibility', authenticateToken, requireVendor, vendorPanelController.getPayoutEligibility);
+router.get('/:vendorId/payout-eligibility', authenticateToken, requireVendorOwner, vendorPanelController.getPayoutEligibility);
+router.get('/settlements', authenticateToken, requireVendor, vendorPanelController.getMerchantSettlements);
+router.get('/:vendorId/settlements', authenticateToken, requireVendorOwner, vendorPanelController.getMerchantSettlements);
+
 // FCM / Expo Push Device Token Endpoints
 router.post('/fcm-token', authenticateToken, requireVendor, vendorPanelController.registerFcmToken);
 router.post('/:vendorId/fcm-token', authenticateToken, requireVendorOwner, vendorPanelController.registerFcmToken);

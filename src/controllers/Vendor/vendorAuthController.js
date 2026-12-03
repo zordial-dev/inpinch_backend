@@ -293,8 +293,10 @@ async function registerVendor(req, res) {
     const vendor_type = rawVendorType === 'service' ? 'service' : 'product';
     const can_add_items = vendor_type === 'product';
 
-    // When bank details are omitted, vendor store defaults to COD only. Online payment activates once bank details are added.
+    // When bank details are omitted, vendor store defaults to COD only and payout_status = BANK_DETAILS_REQUIRED.
     const hasBankDetails = Boolean(account_number && ifsc_code);
+    const bankVerificationStatus = hasBankDetails ? 'PENDING_VERIFICATION' : 'NOT_PROVIDED';
+    const payoutStatus = hasBankDetails ? 'PENDING_VERIFICATION' : 'BANK_DETAILS_REQUIRED';
     const defaultPaymentMethods = hasBankDetails ? ['COD', 'ONLINE', 'UPI'] : ['COD'];
     const accepted_payment_methods = JSON.stringify(body.accepted_payment_methods || body.payment_methods || defaultPaymentMethods);
 
@@ -315,11 +317,13 @@ async function registerVendor(req, res) {
                     shop_image = ?, logo = ?, category = ?, 
                     account_number = ?, bank_account_number = ?, ifsc_code = ?,
                     bank_name = COALESCE(NULLIF(?, ''), bank_name), account_holder_name = COALESCE(NULLIF(?, ''), account_holder_name),
+                    bank_verification_status = ?, payout_status = ?,
+                    bank_details_updated_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE bank_details_updated_at END,
                     society_id = COALESCE(?, society_id), area = COALESCE(NULLIF(?, ''), area),
                     latitude = COALESCE(?, latitude), longitude = COALESCE(?, longitude),
                     status = 'PENDING', has_resubmitted = TRUE, resubmitted_at = CURRENT_TIMESTAMP
                  WHERE vendor_id = ?`,
-        [vendor_name, store_name, email, phone_number, hashedPassword, hashedPassword, gstin, pan_number, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image, shop_image, existingVendor.category || category, account_number, account_number, ifsc_code, bank_name, account_holder_name, society_id, resolvedSocName || area, validatedLatitude, validatedLongitude, vendor_id]
+        [vendor_name, store_name, email, phone_number, hashedPassword, hashedPassword, gstin, pan_number, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image, shop_image, existingVendor.category || category, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails, society_id, resolvedSocName || area, validatedLatitude, validatedLongitude, vendor_id]
       );
     } else {
       // Generate standardized Option B public_id (vnd@XXXX)
@@ -327,9 +331,9 @@ async function registerVendor(req, res) {
 
       // Insert new vendor record
       const vendorRes = await query(
-        `INSERT INTO vendors (society_id, area, vendor_name, public_id, gst_number, gstin, pan_number, phone_number, email, password, password_hash, store_name, category, shop_number, shop_no, address, location, city, state, pincode, logo, shop_image, description, account_number, bank_account_number, ifsc_code, bank_name, account_holder_name, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, status, created_at, latitude, longitude) 
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?) RETURNING *`,
-        [society_id, resolvedSocName || area || vendorLocation || '', vendor_name, vendorPublicId, gstin, gstin, pan_number, phone_number, email || `${Date.now()}@vendor.inpinch`, hashedPassword, hashedPassword, store_name, category, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image || '', shop_image || '', defaultDesc, account_number, account_number, ifsc_code, bank_name, account_holder_name, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, kolkataISTNow, validatedLatitude, validatedLongitude]
+        `INSERT INTO vendors (society_id, area, vendor_name, public_id, gst_number, gstin, pan_number, phone_number, email, password, password_hash, store_name, category, shop_number, shop_no, address, location, city, state, pincode, logo, shop_image, description, account_number, bank_account_number, ifsc_code, bank_name, account_holder_name, bank_verification_status, payout_status, bank_details_updated_at, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, status, created_at, latitude, longitude) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?) RETURNING *`,
+        [society_id, resolvedSocName || area || vendorLocation || '', vendor_name, vendorPublicId, gstin, gstin, pan_number, phone_number, email || `${Date.now()}@vendor.inpinch`, hashedPassword, hashedPassword, store_name, category, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image || '', shop_image || '', defaultDesc, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails ? kolkataISTNow : null, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, kolkataISTNow, validatedLatitude, validatedLongitude]
       );
       const newVendorRow = vendorRes.rows[0] || {};
       vendor_id = Number(newVendorRow.vendor_id || vendorRes.insertId);

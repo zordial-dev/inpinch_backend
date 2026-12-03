@@ -150,7 +150,7 @@ function requireUser(req, res, next) {
   if (!isUser && !isAdmin) {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: User access required. Vendors cannot access user panel with vendor credentials.'
+      error: 'Forbidden: Customer access required. Merchants cannot access customer panel with merchant credentials.'
     });
   }
   next();
@@ -214,7 +214,7 @@ function requireUserOwner(req, res, next) {
   const isUser = (roleLower === 'user' || roleLower === 'customer' || req.user.isUser === true) && roleLower !== 'vendor';
 
   if (!isUser && !isAdmin) {
-    return res.status(403).json({ success: false, error: 'Forbidden: User access required. Vendors cannot access user panel with vendor credentials.' });
+    return res.status(403).json({ success: false, error: 'Forbidden: Customer access required. Merchants cannot access customer panel with merchant credentials.' });
   }
 
   // Platform admins can access user records for order dispute/support

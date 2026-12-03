@@ -712,7 +712,7 @@ async function registerUser(req, res) {
 
     const tokens = generateTokens({ id: userId, role: 'user', phone: userPhone }, 'user');
 
-    logger.auth(`User registered successfully: ${userName} (${userPhone})`, {
+    logger.auth(`Customer registered successfully: ${userName} (${userPhone})`, {
       userId,
       publicId,
       phone: userPhone,
@@ -948,7 +948,7 @@ async function getUserProfile(req, res) {
     );
 
     if (userRes.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Customer not found' });
     }
 
     const user = userRes.rows[0];
@@ -1049,7 +1049,7 @@ async function getUserStatus(req, res) {
       ? authUserId
       : (req.params.userId || req.params.id || authUserId || req.query.userId || req.query.user_id || req.query.phone);
 
-    if (!userId) return res.status(400).json({ error: 'User ID or Authorization Bearer token is required to fetch status.' });
+    if (!userId) return res.status(400).json({ error: 'Customer ID or Authorization Bearer token is required to fetch status.' });
 
     const result = await query(
       `SELECT u.*, 
@@ -1066,7 +1066,7 @@ async function getUserStatus(req, res) {
     });
 
     if (!result.rows || result.rows.length === 0) {
-      return res.status(404).json({ error: `User ID "${userId}" not found.` });
+      return res.status(404).json({ error: `Customer ID "${userId}" not found.` });
     }
 
     const u = result.rows[0];
@@ -1174,7 +1174,7 @@ async function getUserStrikes(req, res) {
       : (req.params.userId || req.params.id || authUserId || req.query.userId || req.query.user_id || req.query.phone);
 
     if (!userId) {
-      return res.status(400).json({ error: 'User identifier is required to check user strikes.' });
+      return res.status(400).json({ error: 'Customer identifier is required to check customer strikes.' });
     }
 
     const cleanDigits = String(userId).replace(/\D/g, '');
@@ -1287,7 +1287,7 @@ async function deleteAccount(req, res) {
     const targetUserId = rawUserId || authUserId;
 
     if (!targetUserId) {
-      return res.status(400).json({ error: 'User ID is required for profile deletion.' });
+      return res.status(400).json({ error: 'Customer ID is required for profile deletion.' });
     }
 
     const cleanDigits = String(targetUserId).replace(/\D/g, '');
@@ -1300,7 +1300,7 @@ async function deleteAccount(req, res) {
     );
 
     if (!findRes.rows || findRes.rows.length === 0) {
-      return res.status(404).json({ error: `User profile "${targetUserId}" not found.` });
+      return res.status(404).json({ error: `Customer profile "${targetUserId}" not found.` });
     }
 
     const userToDelete = findRes.rows[0];
@@ -1355,7 +1355,7 @@ async function updateUserProfile(req, res) {
       : (req.body?.user_id || req.body?.userId || req.params?.userId || req.params?.id || authUserId || req.body?.phone);
 
     if (!userId) {
-      return res.status(400).json({ error: 'User ID or authenticated session is required to update profile/address.' });
+      return res.status(400).json({ error: 'Customer ID or authenticated session is required to update profile/address.' });
     }
 
     const { name, email, flat, house_number, unit, area, location, society_name, city, state, pincode, pin_code, pinCode, address, full_address } = req.body;
@@ -1376,7 +1376,7 @@ async function updateUserProfile(req, res) {
     );
 
     if (!userRes.rows || userRes.rows.length === 0) {
-      return res.status(404).json({ error: `User profile with ID or phone "${rawIdentifier}" not found.` });
+      return res.status(404).json({ error: `Customer profile with ID or phone "${rawIdentifier}" not found.` });
     }
 
     const existingUser = userRes.rows[0];
@@ -1430,12 +1430,12 @@ async function updateUserProfile(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: 'User profile and address updated successfully in database.',
+      message: 'Customer profile and address updated successfully in database.',
       user: updatedUser
     });
   } catch (err) {
-    console.error('Error updating user profile/address:', err);
-    return res.status(500).json({ error: 'Failed to update user profile/address.' });
+    console.error('Error updating customer profile/address:', err);
+    return res.status(500).json({ error: 'Failed to update customer profile/address.' });
   }
 }
 

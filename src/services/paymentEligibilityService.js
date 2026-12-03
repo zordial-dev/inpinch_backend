@@ -57,25 +57,35 @@ function isValidAccountNumber(acc) {
 
 /**
  * Validates bank details payload submitted by a vendor during registration or profile update.
- * Note: Bank details are OPTIONAL. If not provided or empty, returns isValid: true, isProvided: false.
- * If provided, strict format validation is enforced.
  *
  * @param {object} payload
+ * @param {object} [options]
+ * @param {boolean} [options.requireBankDetails=false] - Reject empty payload if true
+ * @param {boolean} [options.requireAccountHolder=false] - Require account_holder_name when submitting
+ * @param {boolean} [options.requireConfirmation=false] - Require confirm_account_number to match account_number
  * @returns {{ isValid: boolean, isProvided: boolean, error: string|null, cleaned: object }}
  */
-function validateBankDetailsPayload(payload = {}) {
+function validateBankDetailsPayload(payload = {}, options = {}) {
+  const {
+    requireBankDetails = false,
+    requireAccountHolder = false,
+    requireConfirmation = false
+  } = options || {};
+
   const rawAcc = payload.account_number || payload.bank_account_number || payload.accountNumber || '';
+  const rawConfirmAcc = payload.confirm_account_number || payload.confirmAccountNumber || payload.confirm_bank_account_number || '';
   const rawIfsc = payload.ifsc_code || payload.ifsc || payload.ifscCode || '';
   const rawHolder = payload.account_holder_name || payload.accountHolderName || '';
   const rawBank = payload.bank_name || payload.bankName || payload.bank || '';
 
   const cleanAcc = String(rawAcc).trim();
+  const cleanConfirmAcc = String(rawConfirmAcc).trim();
   const cleanIfsc = String(rawIfsc).trim().toUpperCase();
   const cleanHolder = String(rawHolder).trim();
   const cleanBank = String(rawBank).trim();
 
-  // If no bank fields provided or explicitly cleared, bank details are optionally omitted
-  const hasAnyBankField = Boolean(cleanAcc || cleanIfsc || cleanHolder || cleanBank);
+  // If no bank fields provided or explicitly cleared, bank details are optionally omitted unless required
+  const hasAnyBankField = Boolean(cleanAcc || cleanConfirmAcc || cleanIfsc || cleanHolder || cleanBank);
 
   if (!hasAnyBankField) {
     const emptyDetails = {
@@ -85,6 +95,19 @@ function validateBankDetailsPayload(payload = {}) {
       account_holder_name: null,
       bank_name: null
     };
+    if (requireBankDetails) {
+      return {
+        isValid: false,
+        isProvided: false,
+        hasBankDetails: false,
+        error: 'Merchant bank details (account_holder_name, account_number, ifsc_code) are mandatory.',
+        errors: ['Merchant bank details (account_holder_name, account_number, ifsc_code) are mandatory.'],
+        error_code: 'BANK_DETAILS_REQUIRED',
+        code: 'BANK_DETAILS_REQUIRED',
+        cleaned: emptyDetails,
+        normalized: emptyDetails
+      };
+    }
     return {
       isValid: true,
       isProvided: false,
@@ -99,10 +122,20 @@ function validateBankDetailsPayload(payload = {}) {
   }
 
   const errors = [];
+  if (requireAccountHolder && (!cleanHolder || cleanHolder.length < 2)) {
+    errors.push('Account holder name is required (minimum 2 characters).');
+  }
+
   if (!cleanAcc) {
     errors.push('Bank account number is required when submitting bank details.');
   } else if (!isValidAccountNumber(cleanAcc)) {
     errors.push('Invalid bank account number. Account number must be between 9 and 18 numeric digits.');
+  }
+
+  if (requireConfirmation && !cleanConfirmAcc) {
+    errors.push('Please confirm the bank account number (confirm_account_number).');
+  } else if (cleanConfirmAcc && cleanConfirmAcc !== cleanAcc) {
+    errors.push('Account number and confirm account number do not match.');
   }
 
   if (!cleanIfsc) {
@@ -190,7 +223,10 @@ async function getVendorPaymentEligibility(vendorOrId) {
   } else if (vendorOrId) {
     const isNum = !isNaN(Number(vendorOrId));
     const vRes = await query(
-      `SELECT vendor_id, vendor_name, store_name, account_number, bank_account_number, ifsc_code, status
+      `SELECT vendor_id, vendor_name, store_name, account_holder_name, bank_name,
+              account_number, bank_account_number, ifsc_code, status,
+              bank_verification_status, payout_status, bank_verified_at,
+              cashfree_vendor_id, bank_details_updated_at
        FROM vendors
        WHERE vendor_id = ? OR public_id = ?`,
       [isNum ? Number(vendorOrId) : -1, String(vendorOrId)]
@@ -205,32 +241,67 @@ async function getVendorPaymentEligibility(vendorOrId) {
     return {
       vendor_id: vendorOrId || null,
       bank_details_configured: false,
+      bank_verification_status: 'NOT_PROVIDED',
+      payout_status: 'BANK_DETAILS_REQUIRED',
+      payout_eligible: false,
       is_online_eligible: false,
       eligible_methods: ['COD'],
       default_method: 'COD',
-      reason: 'Vendor not found or inactive. Online payments are unavailable.'
+      cashfree_vendor_id: null,
+      masked_account_number: '',
+      reason: 'Merchant not found or inactive. Online payments and payouts are unavailable.'
     };
   }
 
   const hasValidBankDetails = isVendorBankDetailsValid(vendor);
+  const verificationStatus = String(
+    vendor.bank_verification_status || (hasValidBankDetails ? 'PENDING_VERIFICATION' : 'NOT_PROVIDED')
+  ).toUpperCase();
+  const payoutEligible = hasValidBankDetails && verificationStatus === 'VERIFIED';
+  const payoutStatus = vendor.payout_status || (
+    !hasValidBankDetails
+      ? 'BANK_DETAILS_REQUIRED'
+      : payoutEligible
+        ? 'ELIGIBLE'
+        : verificationStatus === 'REJECTED'
+          ? 'BLOCKED'
+          : 'PENDING_VERIFICATION'
+  );
+  const maskedAcc = maskAccountNumber(vendor.account_number || vendor.bank_account_number);
 
   if (hasValidBankDetails) {
     return {
       vendor_id: vendor.vendor_id,
       bank_details_configured: true,
+      bank_verification_status: verificationStatus,
+      payout_status: payoutStatus,
+      payout_eligible: payoutEligible,
       is_online_eligible: true,
       eligible_methods: ['COD', 'ONLINE'],
       default_method: 'COD', // COD remains available; customers can select either
-      reason: 'Vendor has valid, verified bank details configured. Both Online Payment and Cash on Delivery (COD) are enabled.'
+      cashfree_vendor_id: vendor.cashfree_vendor_id || null,
+      masked_account_number: maskedAcc,
+      account_holder_name: vendor.account_holder_name || null,
+      bank_name: vendor.bank_name || null,
+      ifsc_code: vendor.ifsc_code || null,
+      bank_verified_at: vendor.bank_verified_at || null,
+      reason: payoutEligible
+        ? 'Merchant bank details are verified. Online payments and payouts are eligible.'
+        : 'Merchant bank details are configured and pending verification. Online payments are enabled; payouts await bank verification.'
     };
   } else {
     return {
       vendor_id: vendor.vendor_id,
       bank_details_configured: false,
+      bank_verification_status: verificationStatus === 'REJECTED' ? 'REJECTED' : 'NOT_PROVIDED',
+      payout_status: 'BANK_DETAILS_REQUIRED',
+      payout_eligible: false,
       is_online_eligible: false,
       eligible_methods: ['COD'],
       default_method: 'COD',
-      reason: 'Vendor has not configured valid bank details. Online payment is unavailable. Orders must be placed using Cash on Delivery (COD).'
+      cashfree_vendor_id: vendor.cashfree_vendor_id || null,
+      masked_account_number: maskedAcc,
+      reason: 'Merchant has not configured valid bank details. Payouts are blocked and orders are restricted to Cash on Delivery (COD).'
     };
   }
 }

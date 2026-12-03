@@ -7,6 +7,7 @@ const {
     maskAccountNumber,
     getVendorPaymentEligibility
 } = require('../../services/paymentEligibilityService');
+const { commissionService } = require('../../services/commissionService');
 
 const fs = require('fs');
 const path = require('path');
@@ -948,12 +949,14 @@ async function updatePaymentDetails(req, res) {
             finalHolderName = null;
         } else if (hasAccountInBody || hasIfscInBody) {
             const rawAccount = body.account_number !== undefined ? body.account_number : (body.bank_account_number !== undefined ? body.bank_account_number : (body.accountNumber !== undefined ? body.accountNumber : currentVendor.account_number));
+            const rawConfirmAccount = body.confirm_account_number !== undefined ? body.confirm_account_number : (body.confirmAccountNumber !== undefined ? body.confirmAccountNumber : body.confirm_bank_account_number);
             const rawIfsc = body.ifsc_code !== undefined ? body.ifsc_code : (body.ifsc !== undefined ? body.ifsc : (body.ifscCode !== undefined ? body.ifscCode : currentVendor.ifsc_code));
             const rawHolder = body.account_holder_name !== undefined ? body.account_holder_name : (body.accountHolderName !== undefined ? body.accountHolderName : currentVendor.account_holder_name);
             const rawBank = body.bank_name !== undefined ? body.bank_name : (body.bankName !== undefined ? body.bankName : currentVendor.bank_name);
 
             const validation = validateBankDetailsPayload({
                 account_number: rawAccount,
+                confirm_account_number: rawConfirmAccount,
                 ifsc_code: rawIfsc,
                 account_holder_name: rawHolder,
                 bank_name: rawBank
@@ -981,44 +984,67 @@ async function updatePaymentDetails(req, res) {
         const upi_id = body.upi_id !== undefined ? String(body.upi_id || '').trim() : (body.upi !== undefined ? String(body.upi || '').trim() : currentVendor.upi_id);
         const qr_code = body.qr_code !== undefined ? String(body.qr_code || '').trim() : (body.qr_code_url !== undefined ? String(body.qr_code_url || '').trim() : currentVendor.qr_code);
 
-        const newAcc = account_number || currentVendor.account_number;
-        const newIfsc = ifsc_code || currentVendor.ifsc_code;
+        const newAcc = finalAccountNumber || null;
+        const newIfsc = finalIfscCode || null;
         const hasBankNow = Boolean(String(newAcc || '').trim() && String(newIfsc || '').trim());
+        const bankChanged = (
+            String(newAcc || '') !== String(currentVendor.account_number || '') ||
+            String(newIfsc || '') !== String(currentVendor.ifsc_code || '') ||
+            String(finalHolderName || '') !== String(currentVendor.account_holder_name || '')
+        );
+        const newVerificationStatus = !hasBankNow
+            ? 'NOT_PROVIDED'
+            : (bankChanged ? 'PENDING_VERIFICATION' : (currentVendor.bank_verification_status || 'PENDING_VERIFICATION'));
+        const newPayoutStatus = !hasBankNow
+            ? 'BANK_DETAILS_REQUIRED'
+            : (newVerificationStatus === 'VERIFIED' ? 'ELIGIBLE' : (newVerificationStatus === 'REJECTED' ? 'BLOCKED' : 'PENDING_VERIFICATION'));
         const updatedMethods = JSON.stringify(hasBankNow ? ['COD', 'ONLINE', 'UPI'] : ['COD']);
 
         await query(
             `UPDATE vendors SET 
-        account_number = COALESCE(NULLIF(?, ''), account_number),
-        bank_account_number = COALESCE(NULLIF(?, ''), bank_account_number),
-        ifsc_code = COALESCE(NULLIF(?, ''), ifsc_code),
-        bank_name = COALESCE(NULLIF(?, ''), bank_name),
-        account_holder_name = COALESCE(NULLIF(?, ''), account_holder_name),
-        upi_id = COALESCE(NULLIF(?, ''), upi_id),
-        qr_code = COALESCE(NULLIF(?, ''), qr_code),
-        accepted_payment_methods = ?
+        account_number = ?,
+        bank_account_number = ?,
+        ifsc_code = ?,
+        bank_name = ?,
+        account_holder_name = ?,
+        upi_id = ?,
+        qr_code = ?,
+        accepted_payment_methods = ?,
+        bank_verification_status = ?,
+        payout_status = ?,
+        bank_details_updated_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE bank_details_updated_at END
       WHERE vendor_id = ?`,
-            [account_number, account_number, ifsc_code, bank_name, account_holder_name, upi_id, qr_code, updatedMethods, vendorId]
+            [newAcc, newAcc, newIfsc, finalBankName || null, finalHolderName || null, upi_id || null, qr_code || null, updatedMethods, newVerificationStatus, newPayoutStatus, bankChanged, actualVendorId]
         );
 
         // Recalculate live payment eligibility immediately after update
         const eligibility = await getVendorPaymentEligibility(actualVendorId);
+        const maskedAcc = maskAccountNumber(newAcc);
 
         return res.status(200).json({
             success: true,
             message: 'Bank account and payment details updated successfully.',
             has_bank_details: hasBankNow,
             online_payment_available: hasBankNow,
+            payout_eligible: eligibility.payout_eligible,
+            bank_verification_status: newVerificationStatus,
+            payout_status: newPayoutStatus,
             accepted_payment_methods: hasBankNow ? ['COD', 'ONLINE', 'UPI'] : ['COD'],
             payment_methods: hasBankNow ? ['COD', 'ONLINE', 'UPI'] : ['COD'],
             data: {
-                vendor_id: Number(vendorId),
-                account_number: newAcc,
+                vendor_id: actualVendorId,
+                account_number: maskedAcc,
+                masked_account_number: maskedAcc,
                 ifsc_code: newIfsc,
-                bank_name,
-                account_holder_name,
-                upi_id,
-                qr_code,
-                qr_code_url: qr_code,
+                bank_name: finalBankName || null,
+                account_holder_name: finalHolderName || null,
+                upi_id: upi_id || null,
+                qr_code: qr_code || null,
+                qr_code_url: qr_code || null,
+                bank_verification_status: newVerificationStatus,
+                payout_status: newPayoutStatus,
+                payout_eligible: eligibility.payout_eligible,
+                cashfree_vendor_id: currentVendor.cashfree_vendor_id || null,
                 has_bank_details: hasBankNow,
                 online_payment_available: hasBankNow,
                 accepted_payment_methods: hasBankNow ? ['COD', 'ONLINE', 'UPI'] : ['COD']
@@ -1207,8 +1233,213 @@ async function updatePhone(req, res) {
     }
 }
 
+/**
+ * Helper: Resolve and verify merchant access for vendor panel bank & settlement endpoints
+ */
+function resolveAuthorizedVendorId(req) {
+    const requestedId = req.params.vendorId || req.user?.vendor_id || req.user?.id;
+    if (!requestedId) return { error: { status: 400, message: 'Merchant ID is required.' } };
+    if (req.user && req.user.role === 'vendor' && String(req.user.vendor_id || req.user.id) !== String(requestedId)) {
+        return {
+            error: {
+                status: 403,
+                message: 'Access denied. You can only access your own merchant account.',
+                code: 'FORBIDDEN_VENDOR_ACCESS'
+            }
+        };
+    }
+    return { requestedId };
+}
+
+/**
+ * GET /api/vendorPanel/bank-details
+ * GET /api/vendorPanel/:vendorId/bank-details
+ * Fetches masked merchant bank details and verification status.
+ */
+async function getBankDetails(req, res) {
+    try {
+        const auth = resolveAuthorizedVendorId(req);
+        if (auth.error) {
+            return res.status(auth.error.status).json({ success: false, error: auth.error.message, error_code: auth.error.code });
+        }
+
+        const vRes = await query(
+            `SELECT vendor_id, vendor_name, store_name, account_holder_name, bank_name,
+                    account_number, bank_account_number, ifsc_code, upi_id,
+                    bank_verification_status, payout_status, bank_verified_at,
+                    cashfree_vendor_id, bank_details_updated_at
+             FROM vendors
+             WHERE vendor_id = ? OR public_id = ?`,
+            [!isNaN(Number(auth.requestedId)) ? Number(auth.requestedId) : -1, String(auth.requestedId)]
+        );
+        if (!vRes.rows || vRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: `Merchant '${auth.requestedId}' not found.` });
+        }
+
+        const v = vRes.rows[0];
+        const eligibility = await getVendorPaymentEligibility(v);
+        const maskedAcc = maskAccountNumber(v.account_number || v.bank_account_number);
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                vendor_id: Number(v.vendor_id),
+                merchant_id: Number(v.vendor_id),
+                account_holder_name: v.account_holder_name || null,
+                bank_name: v.bank_name || null,
+                account_number: maskedAcc,
+                masked_account_number: maskedAcc,
+                ifsc_code: v.ifsc_code || null,
+                upi_id: v.upi_id || null,
+                bank_details_configured: eligibility.bank_details_configured,
+                bank_verification_status: eligibility.bank_verification_status,
+                payout_status: eligibility.payout_status,
+                payout_eligible: eligibility.payout_eligible,
+                is_online_eligible: eligibility.is_online_eligible,
+                cashfree_vendor_id: v.cashfree_vendor_id || null,
+                bank_verified_at: v.bank_verified_at || null,
+                bank_details_updated_at: v.bank_details_updated_at || null
+            }
+        });
+    } catch (err) {
+        console.error('Error fetching merchant bank details:', err);
+        return res.status(500).json({ success: false, error: 'Failed to fetch merchant bank details.' });
+    }
+}
+
+/**
+ * POST / PUT /api/vendorPanel/bank-details
+ * POST / PUT /api/vendorPanel/:vendorId/bank-details
+ * Mandatory bank details submission & verification-match endpoint.
+ */
+async function saveBankDetails(req, res) {
+    try {
+        const auth = resolveAuthorizedVendorId(req);
+        if (auth.error) {
+            return res.status(auth.error.status).json({ success: false, error: auth.error.message, error_code: auth.error.code });
+        }
+
+        const body = req.body || {};
+        const validation = validateBankDetailsPayload(body, {
+            requireBankDetails: true,
+            requireAccountHolder: true,
+            requireConfirmation: true
+        });
+
+        if (!validation.isValid) {
+            return res.status(400).json({
+                success: false,
+                error: validation.error,
+                errors: validation.errors,
+                error_code: validation.error_code || 'INVALID_BANK_DETAILS'
+            });
+        }
+
+        const vRes = await query(
+            `SELECT vendor_id, cashfree_vendor_id FROM vendors WHERE vendor_id = ? OR public_id = ?`,
+            [!isNaN(Number(auth.requestedId)) ? Number(auth.requestedId) : -1, String(auth.requestedId)]
+        );
+        if (!vRes.rows || vRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: `Merchant '${auth.requestedId}' not found.` });
+        }
+
+        const actualVendorId = Number(vRes.rows[0].vendor_id);
+        const clean = validation.cleaned;
+
+        await query(
+            `UPDATE vendors
+             SET account_holder_name = ?,
+                 account_number = ?,
+                 bank_account_number = ?,
+                 ifsc_code = ?,
+                 bank_name = COALESCE(NULLIF(?, ''), bank_name),
+                 bank_verification_status = 'PENDING_VERIFICATION',
+                 payout_status = 'PENDING_VERIFICATION',
+                 bank_verified_at = NULL,
+                 bank_details_updated_at = CURRENT_TIMESTAMP,
+                 accepted_payment_methods = ?
+             WHERE vendor_id = ?`,
+            [
+                clean.account_holder_name,
+                clean.account_number,
+                clean.account_number,
+                clean.ifsc_code,
+                clean.bank_name || '',
+                JSON.stringify(['COD', 'ONLINE', 'UPI']),
+                actualVendorId
+            ]
+        );
+
+        const maskedAcc = maskAccountNumber(clean.account_number);
+        return res.status(200).json({
+            success: true,
+            message: 'Merchant bank details saved and submitted for verification.',
+            data: {
+                vendor_id: actualVendorId,
+                merchant_id: actualVendorId,
+                account_holder_name: clean.account_holder_name,
+                bank_name: clean.bank_name || null,
+                account_number: maskedAcc,
+                masked_account_number: maskedAcc,
+                ifsc_code: clean.ifsc_code,
+                bank_verification_status: 'PENDING_VERIFICATION',
+                payout_status: 'PENDING_VERIFICATION',
+                payout_eligible: false,
+                is_online_eligible: true,
+                cashfree_vendor_id: vRes.rows[0].cashfree_vendor_id || null
+            }
+        });
+    } catch (err) {
+        console.error('Error saving merchant bank details:', err);
+        return res.status(500).json({ success: false, error: 'Failed to save merchant bank details.' });
+    }
+}
+
+/**
+ * GET /api/vendorPanel/payout-eligibility
+ * GET /api/vendorPanel/:vendorId/payout-eligibility
+ */
+async function getPayoutEligibility(req, res) {
+    try {
+        const auth = resolveAuthorizedVendorId(req);
+        if (auth.error) {
+            return res.status(auth.error.status).json({ success: false, error: auth.error.message, error_code: auth.error.code });
+        }
+        const eligibility = await getVendorPaymentEligibility(auth.requestedId);
+        return res.status(200).json({ success: true, data: eligibility });
+    } catch (err) {
+        console.error('Error checking payout eligibility:', err);
+        return res.status(500).json({ success: false, error: 'Failed to check payout eligibility.' });
+    }
+}
+
+/**
+ * GET /api/vendorPanel/settlements
+ * GET /api/vendorPanel/:vendorId/settlements
+ */
+async function getMerchantSettlements(req, res) {
+    try {
+        const auth = resolveAuthorizedVendorId(req);
+        if (auth.error) {
+            return res.status(auth.error.status).json({ success: false, error: auth.error.message, error_code: auth.error.code });
+        }
+        const details = await commissionService.getMerchantSettlementDetails(auth.requestedId);
+        if (!details) {
+            return res.status(404).json({ success: false, error: `Merchant '${auth.requestedId}' not found.` });
+        }
+        return res.status(200).json({ success: true, data: details });
+    } catch (err) {
+        console.error('Error fetching merchant settlements:', err);
+        return res.status(500).json({ success: false, error: 'Failed to fetch merchant settlements.' });
+    }
+}
+
 module.exports = {
     updatePaymentDetails,
+    getBankDetails,
+    saveBankDetails,
+    getPayoutEligibility,
+    getMerchantSettlements,
     uploadImage,
     updateVendorLogo,
     getDashboard,

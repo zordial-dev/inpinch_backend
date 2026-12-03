@@ -3,10 +3,14 @@ const z = require('../utils/zod');
 function normalizeUserPayload(data = {}) {
   const normalized = { ...data };
 
+  if (normalized.customer_name !== undefined && normalized.name === undefined) normalized.name = normalized.customer_name;
+  if (normalized.customerName !== undefined && normalized.name === undefined) normalized.name = normalized.customerName;
   if (normalized.user_name !== undefined && normalized.name === undefined) normalized.name = normalized.user_name;
   if (normalized.fullName !== undefined && normalized.name === undefined) normalized.name = normalized.fullName;
   if (normalized.userName !== undefined && normalized.name === undefined) normalized.name = normalized.userName;
 
+  if (normalized.customer_phone !== undefined && normalized.phone === undefined) normalized.phone = normalized.customer_phone;
+  if (normalized.customerPhone !== undefined && normalized.phone === undefined) normalized.phone = normalized.customerPhone;
   if (normalized.mobile !== undefined && normalized.phone === undefined) normalized.phone = normalized.mobile;
   if (normalized.phone_number !== undefined && normalized.phone === undefined) normalized.phone = normalized.phone_number;
   if (normalized.mobile_number !== undefined && normalized.phone === undefined) normalized.phone = normalized.mobile_number;
@@ -32,7 +36,7 @@ function normalizeUserPayload(data = {}) {
 const registerUserSchema = {
   body: z.object({
     phone: z.string().trim().min(10, 'Mobile phone number must be at least 10 digits').max(15, 'Mobile phone number must not exceed 15 digits'),
-    name: z.string().trim().max(100, 'Name must not exceed 100 characters').optional().default('Resident User'),
+    name: z.string().trim().max(100, 'Name must not exceed 100 characters').optional().default('Customer'),
     email: z.string().trim().email('Invalid email address format').max(255).optional(),
     password: z.string().min(6, 'Password must be at least 6 characters').max(128).optional(),
     society_id: z.union([z.number(), z.string()]).optional(),
