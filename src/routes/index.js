@@ -698,6 +698,7 @@ router.get(['/vendors/:vendorId', '/stores/:vendorId'], (req, res, next) => {
 router.use('/api/public', publicDiscoveryRoutes);    // Public Location & Justdial-Style Discovery APIs
 router.use('/api', storefrontRoutes);                // Storefront APIs (vendors/societies)
 router.get('/api/discover', (req, res, next) => { req.url = '/discover'; publicDiscoveryRoutes(req, res, next); });
+router.get('/api/search/suggestions', (req, res, next) => { req.url = '/search/suggestions' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''); publicDiscoveryRoutes(req, res, next); });
 router.get(['/api/cities', '/api/cities/search', '/api/cities/:cityId', '/api/cities/:cityId/categories'], (req, res, next) => {
   req.url = req.url.replace(/^\/api/, '');
   publicDiscoveryRoutes(req, res, next);

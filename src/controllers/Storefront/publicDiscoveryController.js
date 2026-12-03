@@ -76,6 +76,59 @@ async function resolveCityRecord(cityParam) {
 }
 
 /**
+ * Resolves optional city parameter while treating omitted or 'all' as unfiltered.
+ */
+async function resolveOptionalCityFilter(cityInput) {
+  if (!cityInput) return null;
+  const raw = String(cityInput).trim();
+  if (!raw || raw.toLowerCase() === 'all') return null;
+  const cityRecord = await resolveCityRecord(raw);
+  return {
+    cityRecord,
+    cityName: cityRecord?.name || raw
+  };
+}
+
+/**
+ * Builds case-insensitive store search clause across store fields, category/subcategory, and active items/services.
+ */
+function buildStoreSearchCondition(searchTerm) {
+  const clean = String(searchTerm || '').trim();
+  if (!clean) return null;
+  const pattern = `%${clean}%`;
+  const clause = `(
+    COALESCE(v.store_name, '') ILIKE ?
+    OR COALESCE(v.vendor_name, '') ILIKE ?
+    OR COALESCE(v.category, '') ILIKE ?
+    OR COALESCE(v.description, '') ILIKE ?
+    OR COALESCE(v.area, '') ILIKE ?
+    OR COALESCE(v.location, '') ILIKE ?
+    OR COALESCE(v.address, '') ILIKE ?
+    OR COALESCE(s.society_name, '') ILIKE ?
+    OR EXISTS (
+      SELECT 1 FROM categories c_m
+      WHERE c_m.is_active = TRUE
+        AND (c_m.name ILIKE ? OR c_m.slug ILIKE ?)
+        AND (LOWER(TRIM(COALESCE(v.category, ''))) = LOWER(TRIM(c_m.name)) OR LOWER(TRIM(COALESCE(v.category, ''))) = LOWER(TRIM(c_m.slug)))
+    )
+    OR EXISTS (
+      SELECT 1 FROM items i_m
+      WHERE i_m.vendor_id = v.vendor_id
+        AND COALESCE(i_m.in_stock, TRUE) = TRUE
+        AND COALESCE(i_m.is_available, TRUE) = TRUE
+        AND (COALESCE(i_m.item_name, '') ILIKE ? OR COALESCE(i_m.description, '') ILIKE ? OR COALESCE(i_m.category, '') ILIKE ?)
+    )
+    OR EXISTS (
+      SELECT 1 FROM services srv_m
+      WHERE srv_m.vendor_id = v.vendor_id
+        AND COALESCE(srv_m.is_available, TRUE) = TRUE
+        AND (COALESCE(srv_m.service_name, '') ILIKE ? OR COALESCE(srv_m.description, '') ILIKE ? OR COALESCE(srv_m.category, '') ILIKE ?)
+    )
+  )`;
+  return { clause, params: Array(16).fill(pattern) };
+}
+
+/**
  * Helper to resolve category record from ID or slug or name,
  * with support for controlled legacy category aliases.
  */
@@ -583,14 +636,29 @@ async function getCategoryById(req, res) {
 async function getStoresByCategory(req, res) {
   try {
     const { categoryId } = req.params;
-    const cat = await resolveCategoryRecord(categoryId);
+    const isAllCategories = String(categoryId || '').trim().toLowerCase() === 'all';
+    let cat = null;
 
-    if (!cat || !cat.is_active) {
-      return res.status(404).json({
-        success: false,
-        message: `Category '${categoryId}' not found`,
-        data: []
-      });
+    if (isAllCategories) {
+      cat = {
+        category_id: null,
+        name: 'All Categories',
+        slug: 'all',
+        type: 'all',
+        parent_id: null,
+        icon_url: null,
+        image_url: null,
+        is_active: true
+      };
+    } else {
+      cat = await resolveCategoryRecord(categoryId);
+      if (!cat || !cat.is_active) {
+        return res.status(404).json({
+          success: false,
+          message: `Category '${categoryId}' not found`,
+          data: []
+        });
+      }
     }
 
     const {
@@ -599,6 +667,8 @@ async function getStoresByCategory(req, res) {
       search,
       q,
       city,
+      city_id,
+      area,
       sort = 'rating',
       type = 'all'
     } = req.query;
@@ -608,21 +678,30 @@ async function getStoresByCategory(req, res) {
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10)));
     const offset = (pageNum - 1) * limitNum;
     const searchTerm = (search || q || '').trim();
-    const cityFilter = (city || '').trim();
+    const cityFilterResolved = await resolveOptionalCityFilter(city_id || city);
+    const cityFilter = cityFilterResolved?.cityName || '';
+    const areaFilter = (area || '').trim();
     const typeFilter = String(type || 'all').trim().toLowerCase();
 
-    // Gather child subcategories
-    const subRes = await query(
-      `SELECT category_id, name, slug, type, parent_id FROM categories WHERE parent_id = ? AND is_active = TRUE`,
-      [cat.category_id]
-    ).catch(() => ({ rows: [] }));
+    let whereConditions = ["UPPER(v.status) = 'ACTIVE'"];
+    let queryParams = [];
+    let childSubcategorySet = new Set();
 
-    const eligibleNames = getEligibleCategoryNames(cat, subRes.rows || []);
-    const catPlaceholders = eligibleNames.map(() => '?').join(', ');
+    if (!isAllCategories) {
+      // Gather child subcategories
+      const subRes = await query(
+        `SELECT category_id, name, slug, type, parent_id FROM categories WHERE parent_id = ? AND is_active = TRUE`,
+        [cat.category_id]
+      ).catch(() => ({ rows: [] }));
 
-    let whereConditions = [
-      "UPPER(v.status) = 'ACTIVE'",
-      `(
+      (subRes.rows || []).forEach(sr => {
+        if (sr.name) childSubcategorySet.add(String(sr.name).trim().toLowerCase());
+      });
+
+      const eligibleNames = getEligibleCategoryNames(cat, subRes.rows || []);
+      const catPlaceholders = eligibleNames.map(() => '?').join(', ');
+
+      whereConditions.push(`(
         LOWER(TRIM(COALESCE(v.category, ''))) IN (${catPlaceholders})
         OR EXISTS (
           SELECT 1 FROM items i 
@@ -636,9 +715,9 @@ async function getStoresByCategory(req, res) {
             AND COALESCE(srv.is_available, TRUE) = TRUE
             AND LOWER(TRIM(COALESCE(srv.category, ''))) IN (${catPlaceholders})
         )
-      )`
-    ];
-    let queryParams = [...eligibleNames, ...eligibleNames, ...eligibleNames];
+      )`);
+      queryParams.push(...eligibleNames, ...eligibleNames, ...eligibleNames);
+    }
 
     // Explicit merchant type filter (default: 'all' returns both product and service merchants)
     if (typeFilter === 'product') {
@@ -653,6 +732,16 @@ async function getStoresByCategory(req, res) {
       queryParams.push(targetSocId);
     }
 
+    if (areaFilter) {
+      whereConditions.push(`(
+        COALESCE(v.area, '') ILIKE ?
+        OR COALESCE(v.location, '') ILIKE ?
+        OR COALESCE(s.society_name, '') ILIKE ?
+      )`);
+      const areaPattern = `%${areaFilter}%`;
+      queryParams.push(areaPattern, areaPattern, areaPattern);
+    }
+
     if (cityFilter) {
       whereConditions.push(`(
         LOWER(TRIM(COALESCE(v.city, ''))) = LOWER(TRIM(?))
@@ -661,16 +750,10 @@ async function getStoresByCategory(req, res) {
       queryParams.push(cityFilter, cityFilter);
     }
 
-    if (searchTerm) {
-      whereConditions.push(`(
-        LOWER(v.store_name) LIKE ?
-        OR LOWER(v.vendor_name) LIKE ?
-        OR LOWER(COALESCE(v.description, '')) LIKE ?
-        OR LOWER(COALESCE(v.area, '')) LIKE ?
-        OR LOWER(COALESCE(v.address, '')) LIKE ?
-      )`);
-      const searchPattern = `%${searchTerm.toLowerCase()}%`;
-      queryParams.push(searchPattern, searchPattern, searchPattern, searchPattern, searchPattern);
+    const searchCond = buildStoreSearchCondition(searchTerm);
+    if (searchCond) {
+      whereConditions.push(searchCond.clause);
+      queryParams.push(...searchCond.params);
     }
 
     const whereClause = whereConditions.join(' AND ');
@@ -725,6 +808,10 @@ async function getStoresByCategory(req, res) {
       const isSubActive = Boolean(v.is_subscription_active);
       const rating = parseFloat(v.avg_rating || 0);
       const ratingCount = parseInt(v.rating_count || 0, 10);
+      const rawVendorCat = v.category || (isAllCategories ? 'General' : cat.name);
+      const derivedSubcategory = childSubcategorySet.has(String(rawVendorCat).trim().toLowerCase())
+        ? rawVendorCat
+        : (cat.parent_id ? cat.name : null);
 
       return {
         store_id: Number(v.vendor_id),
@@ -734,7 +821,8 @@ async function getStoresByCategory(req, res) {
         store_name: v.store_name || v.vendor_name || 'Store',
         vendor_name: v.vendor_name || v.store_name || 'Store Manager',
         owner_name: v.owner_name || v.vendor_name || '',
-        category: v.category || cat.name,
+        category: rawVendorCat,
+        subcategory: derivedSubcategory,
         vendor_type: v.vendor_type || 'product',
         description: v.description || '',
         logo: finalImage,
@@ -742,7 +830,8 @@ async function getStoresByCategory(req, res) {
         image_url: finalImage,
         image: finalImage,
         address: v.address || '',
-        area: v.area || '',
+        area: v.area || v.society_name || '',
+        society_name: v.society_name || null,
         city: v.city || v.society_city || '',
         state: v.state || '',
         pincode: v.pincode || '',
@@ -755,6 +844,7 @@ async function getStoresByCategory(req, res) {
         avg_rating: rating,
         rating_count: ratingCount,
         reviews_count: ratingCount,
+        is_preferred: Boolean(v.is_preferred || false),
         is_subscription_active: isSubActive,
         subscription_active: isSubActive,
         is_order_eligible: isSubActive,
@@ -769,8 +859,8 @@ async function getStoresByCategory(req, res) {
       success: true,
       message: 'Stores retrieved successfully',
       category: {
-        category_id: Number(cat.category_id),
-        id: Number(cat.category_id),
+        category_id: cat.category_id ? Number(cat.category_id) : null,
+        id: cat.category_id ? Number(cat.category_id) : null,
         name: cat.name,
         slug: cat.slug,
         type: cat.type || 'all',
@@ -924,6 +1014,7 @@ async function discover(req, res) {
       category,
       subcategory_id,
       subcategory,
+      area,
       type = 'all',
       q,
       search,
@@ -933,21 +1024,25 @@ async function discover(req, res) {
     } = req.query;
 
     const searchTerm = (search || q || '').trim();
-    const listingType = String(type).toLowerCase(); // 'product', 'service', 'all'
+    const listingType = String(type || 'all').toLowerCase(); // 'product', 'service', 'all'
     const pageNum = Math.max(1, parseInt(page, 10));
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10)));
     const offset = (pageNum - 1) * limitNum;
+    const areaFilter = (area || '').trim();
 
-    // Resolve City if provided
-    let cityRecord = null;
-    const cityInput = city_id || city;
-    if (cityInput) {
-      cityRecord = await resolveCityRecord(cityInput);
-    }
+    // Resolve City if provided (skip when omitted or 'all')
+    const cityResolved = await resolveOptionalCityFilter(city_id || city);
+    const cityRecord = cityResolved?.cityRecord || null;
+    const cityName = cityResolved?.cityName || null;
 
-    // Resolve Category / Subcategory if provided
+    // Resolve Category / Subcategory if provided (skip when omitted or 'all')
     let categoryRecord = null;
-    const catInput = subcategory_id || subcategory || category_id || category;
+    const rawSubcat = (subcategory_id || subcategory || '').toString().trim();
+    const rawCat = (category_id || category || '').toString().trim();
+    const catInput = (rawSubcat && rawSubcat.toLowerCase() !== 'all')
+      ? rawSubcat
+      : ((rawCat && rawCat.toLowerCase() !== 'all') ? rawCat : '');
+
     if (catInput) {
       categoryRecord = await resolveCategoryRecord(catInput);
     }
@@ -966,9 +1061,11 @@ async function discover(req, res) {
           eligibleCatNames.push(c.name.toLowerCase(), c.slug.toLowerCase());
         });
       }
+      eligibleCatNames = [...new Set(eligibleCatNames)];
+    } else if (catInput) {
+      eligibleCatNames = [catInput.toLowerCase()];
     }
 
-    const cityName = cityRecord?.name || null;
     const targetSocId = await resolveSocietyId(req);
 
     // Build Product Query
@@ -978,10 +1075,15 @@ async function discover(req, res) {
     let productSql = '';
     let productParams = [];
     if (shouldFetchProducts) {
-      let pWhere = ["UPPER(v.status) = 'ACTIVE'"];
+      let pWhere = ["UPPER(v.status) = 'ACTIVE'", "COALESCE(i.in_stock, TRUE) = TRUE", "COALESCE(i.is_available, TRUE) = TRUE"];
       if (targetSocId) {
         pWhere.push(`v.society_id = $${productParams.length + 1}`);
         productParams.push(targetSocId);
+      }
+      if (areaFilter) {
+        const aIdx = productParams.length + 1;
+        pWhere.push(`(COALESCE(v.area, '') ILIKE $${aIdx} OR COALESCE(v.location, '') ILIKE $${aIdx} OR COALESCE(soc.society_name, '') ILIKE $${aIdx})`);
+        productParams.push(`%${areaFilter}%`);
       }
       if (cityName) {
         pWhere.push(`(LOWER(TRIM(COALESCE(v.city, ''))) = LOWER(TRIM($${productParams.length + 1})) OR LOWER(TRIM(COALESCE(soc.city, ''))) = LOWER(TRIM($${productParams.length + 1})))`);
@@ -995,12 +1097,19 @@ async function discover(req, res) {
       if (searchTerm) {
         const searchIdx = productParams.length + 1;
         pWhere.push(`(
-          LOWER(i.item_name) LIKE $${searchIdx}
-          OR LOWER(COALESCE(i.description, '')) LIKE $${searchIdx}
-          OR LOWER(v.store_name) LIKE $${searchIdx}
-          OR LOWER(COALESCE(i.category, '')) LIKE $${searchIdx}
+          COALESCE(i.item_name, '') ILIKE $${searchIdx}
+          OR COALESCE(i.description, '') ILIKE $${searchIdx}
+          OR COALESCE(i.category, '') ILIKE $${searchIdx}
+          OR COALESCE(v.store_name, '') ILIKE $${searchIdx}
+          OR COALESCE(v.category, '') ILIKE $${searchIdx}
+          OR EXISTS (
+            SELECT 1 FROM categories c_p
+            WHERE c_p.is_active = TRUE
+              AND (c_p.name ILIKE $${searchIdx} OR c_p.slug ILIKE $${searchIdx})
+              AND (LOWER(TRIM(COALESCE(i.category, ''))) = LOWER(TRIM(c_p.name)) OR LOWER(TRIM(COALESCE(i.category, ''))) = LOWER(TRIM(c_p.slug)))
+          )
         )`);
-        productParams.push(`%${searchTerm.toLowerCase()}%`);
+        productParams.push(`%${searchTerm}%`);
       }
 
       productSql = `
@@ -1019,12 +1128,13 @@ async function discover(req, res) {
           v.vendor_id,
           v.store_name,
           v.vendor_name,
+          COALESCE(v.avg_rating, 0) AS merchant_rating,
           COALESCE(v.city, soc.city, '') AS merchant_city,
-          v.area AS merchant_area,
+          COALESCE(v.area, soc.society_name, '') AS merchant_area,
           v.address AS merchant_address,
           v.phone_number AS merchant_phone,
           v.whatsapp_number AS merchant_whatsapp,
-          v.shop_image AS merchant_image,
+          COALESCE(v.logo, v.shop_image) AS merchant_image,
           v.status AS merchant_status
         FROM items i
         JOIN vendors v ON i.vendor_id = v.vendor_id
@@ -1037,10 +1147,15 @@ async function discover(req, res) {
     let serviceSql = '';
     let serviceParams = [];
     if (shouldFetchServices) {
-      let sWhere = ["UPPER(v.status) = 'ACTIVE'"];
+      let sWhere = ["UPPER(v.status) = 'ACTIVE'", "COALESCE(srv.is_available, TRUE) = TRUE"];
       if (targetSocId) {
         sWhere.push(`v.society_id = $${serviceParams.length + 1}`);
         serviceParams.push(targetSocId);
+      }
+      if (areaFilter) {
+        const aIdx = serviceParams.length + 1;
+        sWhere.push(`(COALESCE(v.area, '') ILIKE $${aIdx} OR COALESCE(v.location, '') ILIKE $${aIdx} OR COALESCE(soc.society_name, '') ILIKE $${aIdx})`);
+        serviceParams.push(`%${areaFilter}%`);
       }
       if (cityName) {
         sWhere.push(`(LOWER(TRIM(COALESCE(v.city, ''))) = LOWER(TRIM($${serviceParams.length + 1})) OR LOWER(TRIM(COALESCE(soc.city, ''))) = LOWER(TRIM($${serviceParams.length + 1})))`);
@@ -1054,12 +1169,19 @@ async function discover(req, res) {
       if (searchTerm) {
         const searchIdx = serviceParams.length + 1;
         sWhere.push(`(
-          LOWER(srv.service_name) LIKE $${searchIdx}
-          OR LOWER(COALESCE(srv.description, '')) LIKE $${searchIdx}
-          OR LOWER(v.store_name) LIKE $${searchIdx}
-          OR LOWER(COALESCE(srv.category, '')) LIKE $${searchIdx}
+          COALESCE(srv.service_name, '') ILIKE $${searchIdx}
+          OR COALESCE(srv.description, '') ILIKE $${searchIdx}
+          OR COALESCE(srv.category, '') ILIKE $${searchIdx}
+          OR COALESCE(v.store_name, '') ILIKE $${searchIdx}
+          OR COALESCE(v.category, '') ILIKE $${searchIdx}
+          OR EXISTS (
+            SELECT 1 FROM categories c_s
+            WHERE c_s.is_active = TRUE
+              AND (c_s.name ILIKE $${searchIdx} OR c_s.slug ILIKE $${searchIdx})
+              AND (LOWER(TRIM(COALESCE(srv.category, ''))) = LOWER(TRIM(c_s.name)) OR LOWER(TRIM(COALESCE(srv.category, ''))) = LOWER(TRIM(c_s.slug)))
+          )
         )`);
-        serviceParams.push(`%${searchTerm.toLowerCase()}%`);
+        serviceParams.push(`%${searchTerm}%`);
       }
 
       serviceSql = `
@@ -1078,12 +1200,13 @@ async function discover(req, res) {
           v.vendor_id,
           v.store_name,
           v.vendor_name,
+          COALESCE(v.avg_rating, 0) AS merchant_rating,
           COALESCE(v.city, soc.city, '') AS merchant_city,
-          v.area AS merchant_area,
+          COALESCE(v.area, soc.society_name, '') AS merchant_area,
           v.address AS merchant_address,
           v.phone_number AS merchant_phone,
           v.whatsapp_number AS merchant_whatsapp,
-          v.shop_image AS merchant_image,
+          COALESCE(v.logo, v.shop_image) AS merchant_image,
           v.status AS merchant_status
         FROM services srv
         JOIN vendors v ON srv.vendor_id = v.vendor_id
@@ -1113,6 +1236,10 @@ async function discover(req, res) {
       allRows.sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
     } else if (sort === 'price_desc') {
       allRows.sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+    } else if (sort === 'name') {
+      allRows.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    } else if (sort === 'rating') {
+      allRows.sort((a, b) => Number(b.merchant_rating || 0) - Number(a.merchant_rating || 0));
     } else if (sort === 'newest') {
       allRows.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
     } else {
@@ -1136,6 +1263,8 @@ async function discover(req, res) {
       const waUrl = buildWhatsAppUrl(waPhone, row.store_name, row.name, row.type);
 
       return {
+        item_id: Number(row.id),
+        ...(row.type === 'service' ? { service_id: Number(row.id) } : {}),
         id: Number(row.id),
         type: row.type, // 'product' | 'service'
         name: row.name,
@@ -1146,6 +1275,7 @@ async function discover(req, res) {
         image_url: finalImage,
         image: finalImage,
         category: row.category || 'General',
+        subcategory: row.category || null,
         is_available: Boolean(row.is_available),
         whatsapp_order_url: waUrl,
         merchant: {
@@ -1183,6 +1313,14 @@ async function discover(req, res) {
       } : null,
       type: listingType,
       data: formattedResults,
+      pagination: {
+        total_records,
+        total_pages,
+        current_page: pageNum,
+        page_size: limitNum,
+        has_next: pageNum < total_pages,
+        has_prev: pageNum > 1
+      },
       meta: {
         total_records,
         total_pages,
@@ -1910,6 +2048,203 @@ async function getStoreServices(req, res) {
   }
 }
 
+/**
+ * 13. GET /api/public/search/suggestions?q=<query>&city=<optional>
+ * Lightweight autocomplete endpoint returning top matching categories, stores, and items/services.
+ */
+async function getSearchSuggestions(req, res) {
+  try {
+    const { q, search, city, city_id, area, limit = 5 } = req.query;
+    const searchTerm = (q || search || '').trim();
+    const limitNum = Math.min(10, Math.max(1, parseInt(limit, 10) || 5));
+
+    if (!searchTerm) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          categories: [],
+          stores: [],
+          items: []
+        }
+      });
+    }
+
+    const pattern = `%${searchTerm}%`;
+    const prefixPattern = `${searchTerm}%`;
+    const cityResolved = await resolveOptionalCityFilter(city_id || city);
+    const cityName = cityResolved?.cityName || null;
+    const targetSocId = await resolveSocietyId(req);
+    const areaFilter = (area || '').trim();
+
+    // 1. Top matching categories & subcategories
+    const catSql = `
+      SELECT category_id, name, slug, type, parent_id, icon_url, image_url
+      FROM categories
+      WHERE is_active = TRUE
+        AND (name ILIKE ? OR slug ILIKE ?)
+      ORDER BY CASE WHEN name ILIKE ? THEN 0 ELSE 1 END, parent_id ASC NULLS FIRST, display_order ASC, name ASC
+      LIMIT ?
+    `;
+
+    // 2. Top matching stores (with optional city/society/area filters)
+    const storeWhere = ["UPPER(v.status) = 'ACTIVE'"];
+    const storeParams = [];
+    if (targetSocId) {
+      storeWhere.push('v.society_id = ?');
+      storeParams.push(targetSocId);
+    }
+    if (areaFilter) {
+      storeWhere.push(`(COALESCE(v.area, '') ILIKE ? OR COALESCE(v.location, '') ILIKE ? OR COALESCE(s.society_name, '') ILIKE ?)`);
+      const areaPat = `%${areaFilter}%`;
+      storeParams.push(areaPat, areaPat, areaPat);
+    }
+    if (cityName) {
+      storeWhere.push(`(LOWER(TRIM(COALESCE(v.city, ''))) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(s.city, ''))) = LOWER(TRIM(?)))`);
+      storeParams.push(cityName, cityName);
+    }
+    const storeSearch = buildStoreSearchCondition(searchTerm);
+    storeWhere.push(storeSearch.clause);
+    storeParams.push(...storeSearch.params);
+
+    const storeSql = `
+      SELECT v.vendor_id, v.public_id, v.store_name, v.category, v.vendor_type,
+             COALESCE(v.city, s.city, '') AS city, COALESCE(v.area, s.society_name, '') AS area,
+             v.avg_rating, v.logo, v.shop_image
+      FROM vendors v
+      LEFT JOIN societies s ON v.society_id = s.society_id
+      WHERE ${storeWhere.join(' AND ')}
+      ORDER BY CASE WHEN COALESCE(v.store_name, '') ILIKE ? THEN 0 ELSE 1 END, v.avg_rating DESC, v.store_name ASC
+      LIMIT ?
+    `;
+
+    // 3. Top matching products & services
+    const buildListingSuggestionQuery = (tableAlias, idCol, nameCol, typeLabel, extraAvail) => {
+      const conds = ["UPPER(v.status) = 'ACTIVE'", extraAvail];
+      const p = [];
+      if (targetSocId) {
+        conds.push('v.society_id = ?');
+        p.push(targetSocId);
+      }
+      if (areaFilter) {
+        conds.push(`(COALESCE(v.area, '') ILIKE ? OR COALESCE(v.location, '') ILIKE ? OR COALESCE(soc.society_name, '') ILIKE ?)`);
+        const areaPat = `%${areaFilter}%`;
+        p.push(areaPat, areaPat, areaPat);
+      }
+      if (cityName) {
+        conds.push(`(LOWER(TRIM(COALESCE(v.city, ''))) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(soc.city, ''))) = LOWER(TRIM(?)))`);
+        p.push(cityName, cityName);
+      }
+      conds.push(`(
+        COALESCE(${tableAlias}.${nameCol}, '') ILIKE ?
+        OR COALESCE(${tableAlias}.description, '') ILIKE ?
+        OR COALESCE(${tableAlias}.category, '') ILIKE ?
+        OR COALESCE(v.store_name, '') ILIKE ?
+      )`);
+      p.push(pattern, pattern, pattern, pattern);
+
+      const sql = `
+        SELECT ${tableAlias}.${idCol} AS id, '${typeLabel}' AS type, ${tableAlias}.${nameCol} AS name,
+               ${tableAlias}.price, ${tableAlias}.category, ${tableAlias}.image_url,
+               v.vendor_id, v.store_name, COALESCE(v.city, soc.city, '') AS merchant_city,
+               COALESCE(v.area, soc.society_name, '') AS merchant_area
+        FROM ${typeLabel === 'product' ? 'items' : 'services'} ${tableAlias}
+        JOIN vendors v ON ${tableAlias}.vendor_id = v.vendor_id
+        LEFT JOIN societies soc ON v.society_id = soc.society_id
+        WHERE ${conds.join(' AND ')}
+        ORDER BY CASE WHEN COALESCE(${tableAlias}.${nameCol}, '') ILIKE ? THEN 0 ELSE 1 END, ${tableAlias}.${idCol} DESC
+        LIMIT ?
+      `;
+      p.push(prefixPattern, limitNum);
+      return { sql, params: p };
+    };
+
+    const prodQ = buildListingSuggestionQuery('i', 'item_id', 'item_name', 'product', '(COALESCE(i.in_stock, TRUE) AND COALESCE(i.is_available, TRUE))');
+    const servQ = buildListingSuggestionQuery('srv', 'service_id', 'service_name', 'service', 'COALESCE(srv.is_available, TRUE)');
+
+    const [catRes, storeRes, prodRes, servRes] = await Promise.all([
+      query(catSql, [pattern, pattern, prefixPattern, limitNum]).catch(() => ({ rows: [] })),
+      query(storeSql, [...storeParams, prefixPattern, limitNum]).catch(() => ({ rows: [] })),
+      query(prodQ.sql, prodQ.params).catch(() => ({ rows: [] })),
+      query(servQ.sql, servQ.params).catch(() => ({ rows: [] }))
+    ]);
+
+    const categories = (catRes.rows || []).map(c => ({
+      category_id: Number(c.category_id),
+      id: Number(c.category_id),
+      name: c.name,
+      slug: c.slug,
+      type: c.type || 'all',
+      parent_id: c.parent_id ? Number(c.parent_id) : null,
+      icon_url: c.icon_url || null,
+      image_url: c.image_url || null
+    }));
+
+    const stores = (storeRes.rows || []).map(v => {
+      const rawImg = v.logo || v.shop_image || null;
+      const finalImg = rawImg ? (typeof normalizeImageUrl === 'function' ? normalizeImageUrl(rawImg) : rawImg) : null;
+      return {
+        vendor_id: Number(v.vendor_id),
+        id: Number(v.vendor_id),
+        store_name: v.store_name,
+        category: v.category || 'General',
+        vendor_type: v.vendor_type || 'product',
+        city: v.city || '',
+        area: v.area || '',
+        rating: parseFloat(v.avg_rating || 0),
+        image_url: finalImg
+      };
+    });
+
+    const combinedItems = [...(prodRes.rows || []), ...(servRes.rows || [])];
+    const searchLower = searchTerm.toLowerCase();
+    combinedItems.sort((a, b) => {
+      const aPrefix = String(a.name || '').toLowerCase().startsWith(searchLower) ? 0 : 1;
+      const bPrefix = String(b.name || '').toLowerCase().startsWith(searchLower) ? 0 : 1;
+      if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+    const items = combinedItems.slice(0, limitNum).map(row => {
+      const img = typeof normalizeImageUrl === 'function'
+        ? normalizeImageUrl(row.image_url, DEFAULT_PRODUCT_SERVICE_IMAGE)
+        : (row.image_url || DEFAULT_PRODUCT_SERVICE_IMAGE);
+      return {
+        item_id: Number(row.id),
+        id: Number(row.id),
+        type: row.type,
+        name: row.name,
+        price: parseFloat(row.price || 0),
+        category: row.category || 'General',
+        image_url: img,
+        vendor_id: Number(row.vendor_id),
+        store_name: row.store_name,
+        merchant: {
+          vendor_id: Number(row.vendor_id),
+          store_name: row.store_name,
+          city: row.merchant_city,
+          area: row.merchant_area
+        }
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        categories,
+        stores,
+        items
+      }
+    });
+  } catch (error) {
+    console.error('[getSearchSuggestions Error]:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve search suggestions',
+      error: error.message
+    });
+  }
+}
+
 module.exports = {
   getCities,
   searchCities,
@@ -1920,6 +2255,7 @@ module.exports = {
   getStoresByCategory,
   getCityAvailableCategories,
   discover,
+  getSearchSuggestions,
   getProductById,
   getServiceById,
   getMerchantById,
