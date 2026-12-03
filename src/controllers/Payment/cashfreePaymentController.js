@@ -4,6 +4,8 @@ const notificationService = require('../../services/notificationService');
 const subscriptionService = require('../../services/subscriptionService');
 const { couponService, CouponError } = require('../../services/couponService');
 const { checkOrderPaymentEligibility, getVendorPaymentEligibility } = require('../../services/paymentEligibilityService');
+const { commissionService } = require('../../services/commissionService');
+const { cancellationService } = require('../../services/cancellationService');
 
 /**
  * Cashfree Payment Controller
@@ -394,8 +396,20 @@ async function verifyOrderPayment(req, res) {
       );
       paymentRecord = pRes.rows?.[0] || null;
     } catch (payErr) {
-      console.error('Warning: could not insert into payments table:', payErr.message);
+      console.warn('Warning: could not insert into payments table:', payErr.message);
     }
+
+    // 5. Record 5% platform commission & settlement ledger (idempotent)
+    await commissionService.recordOrderCommission(orderId).catch((commErr) => {
+      console.warn(`[Commission] Could not record commission on verifyOrderPayment for order ${orderId}:`, commErr.message);
+    });
+
+    // 6. Mark any attached COD cancellation charges on this order as collected (idempotent)
+    await withTransaction(async (txQuery) => {
+      await cancellationService.markChargesCollectedTx(txQuery, { orderId });
+    }).catch((chgErr) => {
+      console.warn(`[CancelCharge] Could not mark charges collected on verifyOrderPayment for ${orderId}:`, chgErr.message);
+    });
 
     // 5. Trigger vendor instant alert if not already notified
     if (vendorId) {
@@ -868,11 +882,21 @@ async function cashfreeWebhook(req, res) {
           [orderId, cfPaymentId, orderId, orderId]
         ).catch(() => {});
 
-        // Fetch order to notify vendor
+        // Fetch order to notify vendor & record commission
         const ordRes = await query(
           `SELECT order_id, vendor_id, total_amount, customer_name, customer_phone, remarks, delivery_address, paid_at, cashfree_payment_id, wa_payment_notified FROM orders WHERE order_id = ? OR cashfree_order_id = ?`,
           [orderId, orderId]
         ).catch(() => ({ rows: [] }));
+
+        const resolvedOrderId = ordRes.rows?.[0]?.order_id || orderId;
+        await commissionService.recordOrderCommission(resolvedOrderId).catch((commErr) => {
+          console.warn(`[Commission] Webhook commission recording skipped/failed for order ${resolvedOrderId}:`, commErr.message);
+        });
+        await withTransaction(async (txQuery) => {
+          await cancellationService.markChargesCollectedTx(txQuery, { orderId: resolvedOrderId });
+        }).catch((chgErr) => {
+          console.warn(`[CancelCharge] Webhook charge collection failed for order ${resolvedOrderId}:`, chgErr.message);
+        });
 
         if (ordRes.rows?.[0] && ordRes.rows[0].vendor_id) {
           const ord = ordRes.rows[0];
@@ -938,11 +962,20 @@ async function cashfreeWebhook(req, res) {
           `UPDATE orders 
            SET payment_status = ?,
                refund_status = ?,
+               cancellation_status = CASE WHEN ? = 'COMPLETED' THEN 'REFUND_COMPLETED' ELSE cancellation_status END,
                refund_id = COALESCE(refund_id, ?),
                refund_amount = CASE WHEN COALESCE(refund_amount, 0) = 0 THEN ? ELSE refund_amount END,
                refunded_at = COALESCE(refunded_at, CURRENT_TIMESTAMP)
            WHERE order_id = ? OR cashfree_order_id = ?`,
-          [finalPaymentStatus, finalRefundStatus, refundId, refundAmount, refundOrderId, refundOrderId]
+          [finalPaymentStatus, finalRefundStatus, finalRefundStatus, refundId, refundAmount, refundOrderId, refundOrderId]
+        ).catch(() => {});
+
+        await query(
+          `UPDATE order_refund_transactions
+           SET refund_status = CASE WHEN ? = 'COMPLETED' THEN 'REFUND_COMPLETED' ELSE 'REFUND_PROCESSING' END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE refund_id = ? OR order_id = ?`,
+          [finalRefundStatus, refundId || '', refundOrderId]
         ).catch(() => {});
 
         await query(
@@ -954,6 +987,52 @@ async function cashfreeWebhook(req, res) {
            WHERE order_id = ? OR cashfree_order_id = ?`,
           [finalPaymentStatus, refundId, refundAmount, refundOrderId, refundOrderId]
         ).catch(() => {});
+
+        if (isSuccess) {
+          const refOrdRes = await query(
+            `SELECT order_id FROM orders WHERE order_id = ? OR cashfree_order_id = ? LIMIT 1`,
+            [refundOrderId, refundOrderId]
+          ).catch(() => ({ rows: [] }));
+          const targetOrdId = refOrdRes.rows?.[0]?.order_id || refundOrderId;
+          await commissionService.handleOrderRefundOrDispute(targetOrdId, {
+            refundAmount,
+            isFullRefund: false,
+            reason: `Cashfree webhook refund (${refundId || 'AUTO'})`
+          }).catch((commErr) => {
+            console.warn(`[Commission] Could not reverse/adjust commission on refund webhook for ${targetOrdId}:`, commErr.message);
+          });
+        }
+      }
+    } else if (eventType.includes('DISPUTE') || eventType.includes('CHARGEBACK')) {
+      const disputeData = event.data?.dispute || event.dispute || event.data?.order || {};
+      const disputeOrderId = disputeData.order_id || orderId;
+      if (disputeOrderId) {
+        const dispOrdRes = await query(
+          `SELECT order_id FROM orders WHERE order_id = ? OR cashfree_order_id = ? LIMIT 1`,
+          [disputeOrderId, disputeOrderId]
+        ).catch(() => ({ rows: [] }));
+        const targetOrdId = dispOrdRes.rows?.[0]?.order_id || disputeOrderId;
+        await commissionService.handleOrderRefundOrDispute(targetOrdId, {
+          isDispute: true,
+          reason: `Cashfree webhook dispute (${eventType})`
+        }).catch((commErr) => {
+          console.warn(`[Commission] Could not freeze commission on dispute webhook for ${targetOrdId}:`, commErr.message);
+        });
+      }
+    } else if (eventType.includes('FAILED') || eventType.includes('DROPPED')) {
+      if (orderId) {
+        const failOrdRes = await query(
+          `SELECT order_id FROM orders WHERE order_id = ? OR cashfree_order_id = ? LIMIT 1`,
+          [orderId, orderId]
+        ).catch(() => ({ rows: [] }));
+        const targetOrdId = failOrdRes.rows?.[0]?.order_id || orderId;
+        await query(
+          `UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status = 'PENDING'`,
+          [targetOrdId]
+        ).catch(() => {});
+        await withTransaction(async (txQuery) => {
+          await cancellationService.releaseChargesOnOrderFailureOrCancelTx(txQuery, { orderId: targetOrdId });
+        }).catch(() => {});
       }
     }
 
@@ -1197,6 +1276,14 @@ async function processOrderRefund(req, res) {
          WHERE order_id = ? OR cashfree_order_id = ?`,
         [finalPaymentStatus, result.refund_id, refundAmount, targetOrderId, cfOrderId]
       ).catch(() => {});
+
+      await commissionService.handleOrderRefundOrDispute(targetOrderId, {
+        refundAmount,
+        isFullRefund: false,
+        reason: req.body?.reason || req.body?.refund_note || 'Admin processed refund'
+      }).catch((commErr) => {
+        console.warn(`[Commission] Could not adjust commission on processOrderRefund for ${targetOrderId}:`, commErr.message);
+      });
 
       return res.status(200).json({
         success: true,

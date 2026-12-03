@@ -43,6 +43,8 @@ const { formatISTISO, formatISTReadable, formatISTTimeOnly } = require('../../ut
 const cashfreeService = require('../../services/cashfreeService');
 const notificationService = require('../../services/notificationService');
 const { couponService, CouponError } = require('../../services/couponService');
+const { commissionService } = require('../../services/commissionService');
+const { cancellationService } = require('../../services/cancellationService');
 const {
   checkOrderPaymentEligibility,
   getVendorPaymentEligibility
@@ -598,6 +600,9 @@ async function createOrder(req, res) {
 
     let couponValidation = null;
     let zeroPayableViaCoupon = false;
+    let newOrderAmount = numTotal;
+    let cancellationChargeApplied = 0;
+    let attachedCharges = { charge_ids: [], total_outstanding_charge: 0.00, charges: [] };
 
     await withTransaction(async (txQuery) => {
       // 1. If a coupon code is applied, lock & validate coupon atomically inside this transaction
@@ -616,6 +621,7 @@ async function createOrder(req, res) {
         appliedCouponCode = couponValidation.coupon_code;
         discountAmount = couponValidation.discount_amount;
         numTotal = couponValidation.final_payable_amount;
+        newOrderAmount = numTotal;
 
         if (discountAmount > 0 && numTotal === 0) {
           zeroPayableViaCoupon = true;
@@ -624,13 +630,30 @@ async function createOrder(req, res) {
         }
       }
 
-      // 2. Insert Order record with authoritative server-calculated subtotal, coupon discount, and final payable total
+      // 1b. Attach any outstanding COD cancellation charges for this customer atomically
+      attachedCharges = await cancellationService.attachChargesToNewOrderTx(txQuery, {
+        orderId,
+        userId: resolvedUserId,
+        customerPhone: rawPhone
+      });
+      cancellationChargeApplied = Number(attachedCharges.total_outstanding_charge || 0);
+      if (cancellationChargeApplied > 0) {
+        if (zeroPayableViaCoupon) {
+          zeroPayableViaCoupon = false;
+          paymentStatus = 'PENDING';
+          paymentMethod = isCashfree ? 'CASHFREE' : 'COD';
+        }
+        numTotal = Math.round((newOrderAmount + cancellationChargeApplied) * 100) / 100;
+      }
+
+      // 2. Insert Order record with authoritative server-calculated subtotal, coupon discount, cancellation charge, and final payable total
       await txQuery(
         `INSERT INTO orders (
            order_id, user_id, vendor_id, society_id,
-           subtotal_amount, delivery_charge, coupon_id, coupon_code, discount_amount, total_amount,
+           subtotal_amount, delivery_charge, coupon_id, coupon_code, discount_amount,
+           new_order_amount, cancellation_charge_applied, total_amount,
            status, payment_status, payment_method, paid_at, customer_phone, delivery_address, created_at, customer_name, remarks
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           resolvedUserId || 'usr_anonymous',
@@ -641,6 +664,8 @@ async function createOrder(req, res) {
           appliedCouponId,
           appliedCouponCode,
           discountAmount,
+          newOrderAmount,
+          cancellationChargeApplied,
           numTotal,
           orderStatus,
           paymentStatus,
@@ -781,6 +806,13 @@ async function createOrder(req, res) {
       }
     }
 
+    // Record 5% platform commission & settlement ledger for zero-payable paid coupon orders
+    if (zeroPayableViaCoupon) {
+      await commissionService.recordOrderCommission(orderId).catch((commErr) => {
+        console.warn(`[Commission] Could not record commission for 100% coupon order ${orderId}:`, commErr.message);
+      });
+    }
+
     // Trigger instant Expo Push Notification & Socket alert to vendor app (for confirmed COD or 100%-coupon orders)
     // For online payments (Cashfree) with amount > 0, notification is triggered upon successful payment verification
     if (req.body.skip_notification !== true && (!isCashfree || zeroPayableViaCoupon)) {
@@ -908,6 +940,10 @@ async function createOrder(req, res) {
         delivery_charge: deliveryCharge,
         coupon_code: appliedCouponCode,
         discount_amount: discountAmount,
+        new_order_amount: newOrderAmount,
+        cancellation_charge_applied: cancellationChargeApplied,
+        outstanding_cancellation_charge: cancellationChargeApplied,
+        cancellation_charges: attachedCharges.charges || [],
         total_amount: numTotal,
         items: populatedItems.map(i => ({
           item_id: Number(i.item_id || 1),
@@ -1101,8 +1137,22 @@ async function updateOrderStatus(req, res) {
         console.warn(`[Coupon] Could not reverse coupon redemption on status cancel for order ${id}:`, e.message);
       });
 
+      // Reverse/cancel commission ledger if any
+      await commissionService.handleOrderRefundOrDispute(id, {
+        isFullRefund: true,
+        reason: req.body?.reason || req.body?.cancel_reason || 'Order cancelled via status update'
+      }).catch(e => console.warn(`[Commission] Could not reverse commission on cancel for order ${id}:`, e.message));
+
     } else {
       await query(`UPDATE orders SET status = ? WHERE order_id = ?`, [targetStatus, id]);
+      if (targetStatus === 'COMPLETED') {
+        await commissionService.recordOrderCommission(id).catch(e => {
+          console.warn(`[Commission] Could not record commission on COMPLETED for order ${id}:`, e.message);
+        });
+        await withTransaction(async (txQuery) => {
+          await cancellationService.markChargesCollectedTx(txQuery, { orderId: id });
+        }).catch(e => console.warn(`[CancelCharge] Could not mark charges collected on COMPLETED for order ${id}:`, e.message));
+      }
     }
 
     // Real-Time Socket.IO broadcast to order room, user room, and vendor room
@@ -1182,159 +1232,55 @@ async function cancelOrder(req, res) {
       return res.status(400).json({ success: false, error: 'Order ID is required' });
     }
 
-    const orderRes = await query(`SELECT * FROM orders WHERE order_id = ?`, [id]);
-    if (!orderRes.rows || orderRes.rows.length === 0) {
+    const reason = String(req.body?.reason || req.body?.cancel_reason || req.body?.note || 'Cancelled by customer').trim();
+    const roleLower = String(req.user?.role || '').toLowerCase();
+    const initiatedBy = roleLower === 'vendor' ? 'VENDOR' : (['admin', 'super_admin', 'sub_admin'].includes(roleLower) ? 'ADMIN' : 'CUSTOMER');
+
+    const result = await cancellationService.processOrderCancellation({
+      orderId: id,
+      reason,
+      initiatedBy
+    });
+
+    if (result.notFound) {
       return res.status(404).json({ success: false, error: `Order ID '${id}' not found` });
     }
-
-    const order = orderRes.rows[0];
-
-    // Check if order is already cancelled
-    if (order.status === 'CANCELLED' || order.status === 'CANCELED' || order.status === 'REJECTED') {
+    if (result.errorStatus) {
+      return res.status(result.errorStatus).json({
+        success: false,
+        error: result.error,
+        order_id: String(id),
+        status: result.order?.status
+      });
+    }
+    if (result.alreadyCancelled) {
       return res.status(400).json({
         success: false,
         error: 'Order is already cancelled',
         order_id: String(id),
-        status: order.status,
-        payment_status: order.payment_status
+        status: result.order.status,
+        cancellation_status: result.cancellation_status,
+        payment_status: result.order.payment_status,
+        refund: result.refund || null
       });
     }
 
-    // Check if order is completed / delivered
-    if (['COMPLETED', 'COMPLETE', 'DELIVERED', 'FULFILLED', 'DONE'].includes(String(order.status).toUpperCase())) {
-      return res.status(400).json({
-        success: false,
-        error: 'Cannot cancel an order that has already been delivered or completed',
-        order_id: String(id),
-        status: order.status
-      });
-    }
-
-    const reason = String(req.body?.reason || req.body?.cancel_reason || req.body?.note || 'Cancelled by customer').trim();
-    const isOnlinePaid = (order.payment_status === 'PAID' || order.payment_status === 'SUCCESS' || order.payment_method === 'CASHFREE') &&
-      (order.paid_at || order.cashfree_order_id || order.cashfree_payment_id || order.payment_status === 'PAID');
-    const alreadyRefunded = order.payment_status === 'REFUNDED' || order.refund_status === 'SUCCESS';
-
-    let refundData = null;
-
-    if (isOnlinePaid && !alreadyRefunded) {
-      const refundAmount = Number(order.total_amount || 0);
-      const cfOrderId = order.cashfree_order_id || order.order_id;
-      const refundId = `REF_${order.order_id}_${Date.now()}`;
-
-      console.log(`[AUTO-REFUND ON CANCEL] Order #${id} was paid online (₹${refundAmount}). Processing refund to user original payment account...`);
-      const refundResult = await cashfreeService.createRefund(cfOrderId, refundAmount, refundId, reason);
-
-      if (refundResult.success) {
-        const rawRefundStatus = String(refundResult.refund_status || '').toUpperCase();
-        const isSuccess = rawRefundStatus === 'SUCCESS' || rawRefundStatus === 'COMPLETED';
-        const finalRefundStatus = isSuccess ? 'COMPLETED' : 'IN_PROGRESS';
-        const finalPaymentStatus = isSuccess ? 'REFUND_COMPLETED' : 'REFUND_IN_PROGRESS';
-        const refundStatusLabel = isSuccess
-          ? 'Refund Completed'
-          : 'Refund in Progress (Crediting back to original payment source)';
-
-        refundData = {
-          refund_initiated: true,
-          refund_id: refundResult.refund_id,
-          cf_refund_id: refundResult.cf_refund_id,
-          refund_amount: refundAmount,
-          refund_currency: 'INR',
-          refund_status: finalRefundStatus,
-          refund_status_label: refundStatusLabel,
-          is_refund_in_progress: !isSuccess,
-          destination: 'Original Payment Source (Bank Account / UPI / Card)',
-          note: reason
-        };
-
-        await query(
-          `UPDATE orders 
-           SET status = 'CANCELLED',
-               payment_status = ?,
-               refund_id = ?,
-               refund_amount = ?,
-               refund_status = ?,
-               refunded_at = CURRENT_TIMESTAMP
-           WHERE order_id = ?`,
-          [finalPaymentStatus, refundResult.refund_id, refundAmount, finalRefundStatus, id]
-        );
-
-        await query(
-          `UPDATE payments 
-           SET payment_status = ?,
-               refund_id = ?,
-               refund_amount = ?,
-               refunded_at = CURRENT_TIMESTAMP
-           WHERE order_id = ? OR cashfree_order_id = ?`,
-          [finalPaymentStatus, refundResult.refund_id, refundAmount, id, cfOrderId]
-        ).catch(() => { });
-      } else {
-        console.error(`[REFUND PENDING] Cashfree refund could not be completed immediately:`, refundResult.error);
-        await query(
-          `UPDATE orders 
-           SET status = 'CANCELLED',
-               payment_status = 'REFUND_IN_PROGRESS',
-               refund_status = 'PENDING_MANUAL_REVIEW'
-           WHERE order_id = ?`,
-          [id]
-        );
-
-        return res.status(200).json({
-          success: true,
-          message: 'Order cancelled. Refund initiation is in progress.',
-          order_id: String(id),
-          status: 'CANCELLED',
-          payment_status: 'REFUND_IN_PROGRESS',
-          refund_status: 'IN_PROGRESS',
-          refund_status_label: 'Refund in Progress (Pending Verification)',
-          is_refund_in_progress: true,
-          refund_error: refundResult.error
-        });
-      }
-    } else {
-      // Cash On Delivery (COD) or unpaid order
-      await query(
-        `UPDATE orders 
-         SET status = 'CANCELLED',
-             payment_status = CASE WHEN payment_status = 'PENDING' THEN 'CANCELLED' ELSE payment_status END
-         WHERE order_id = ?`,
-        [id]
-      );
-    }
-
-    // ── Restore stock for cancelled order items ───────────────────────────────
-    const cancelledItemsRes = await query(
-      `SELECT item_id, quantity FROM order_details WHERE order_id = ?`,
-      [id]
-    ).catch(() => ({ rows: [] }));
-    for (const ci of (cancelledItemsRes.rows || [])) {
-      if (!ci.item_id || !ci.quantity) continue;
-      await query(
-        `UPDATE items 
-         SET stock = stock + ?,
-             in_stock = TRUE
-         WHERE item_id = ?`,
-        [Number(ci.quantity), Number(ci.item_id)]
-      ).catch(e => console.warn(`[Stock] Could not restore stock for item ${ci.item_id} on customer cancel:`, e.message));
-    }
-
-    // Restore coupon usage if this cancelled order had redeemed a coupon
-    await couponService.reverseCouponRedemptionForOrder(id).catch(e => {
-      console.warn(`[Coupon] Could not reverse coupon redemption on customer cancel for order ${id}:`, e.message);
-    });
+    const order = result.order;
+    const refundData = result.refund;
+    const chargeRecord = result.charge_record;
 
     // Notify vendor
     try {
       if (order.vendor_id) {
         notificationService.sendVendorFcmNotification(order.vendor_id, {
           title: `Order Cancelled: #${id}`,
-          body: `Order #${id} was cancelled by customer. ${refundData ? `Refund of ₹${refundData.refund_amount} initiated.` : ''}`,
+          body: `Order #${id} was cancelled. ${refundData?.refund_initiated ? `Refund of ₹${refundData.refund_amount} initiated.` : ''}`,
           data: { orderId: String(id), status: 'CANCELLED' }
         }).catch(() => { });
       }
     } catch (_) { }
 
-    // Real-Time Socket.IO broadcast on customer cancellation
+    // Real-Time Socket.IO broadcast on cancellation
     try {
       const { getIO } = require('../../socket');
       const io = getIO();
@@ -1342,14 +1288,15 @@ async function cancelOrder(req, res) {
         const socketPayload = {
           order_id: String(id),
           status: 'CANCELLED',
+          cancellation_status: result.cancellation_status,
           previous_status: order.status,
-          payment_status: refundData ? (refundData.is_refund_in_progress ? 'REFUND_IN_PROGRESS' : 'REFUND_COMPLETED') : (order.payment_status === 'PENDING' ? 'CANCELLED' : (order.payment_status || 'CANCELLED')),
+          payment_status: refundData ? (refundData.refund_initiated ? (refundData.is_refund_in_progress ? 'REFUND_IN_PROGRESS' : 'REFUND_COMPLETED') : 'REFUND_FAILED') : (order.payment_status === 'PENDING' ? 'CANCELLED' : (order.payment_status || 'CANCELLED')),
           refund_status: refundData ? refundData.refund_status : (order.refund_status || null),
-          refund_status_label: refundData ? refundData.refund_status_label : null,
           is_refund_in_progress: refundData ? refundData.is_refund_in_progress : false,
           refund_amount: refundData ? refundData.refund_amount : null,
+          cancellation_charge_amount: chargeRecord ? Number(chargeRecord.charge_amount) : 0,
           reason,
-          cancelled_by: 'CUSTOMER',
+          cancelled_by: initiatedBy,
           timestamp: new Date().toISOString()
         };
         io.to(`order_${id}`).emit('ORDER_STATUS_UPDATED', socketPayload);
@@ -1367,23 +1314,20 @@ async function cancelOrder(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: refundData
-        ? (refundData.is_refund_in_progress
-          ? `Order cancelled successfully. A refund of ₹${refundData.refund_amount} is in progress back to your original payment account.`
-          : `Order cancelled successfully. A full refund of ₹${refundData.refund_amount} has been initiated back to your original payment account.`)
-        : 'Order cancelled successfully.',
+      message: result.policy?.message || 'Order cancelled successfully.',
       order_id: String(id),
       status: 'CANCELLED',
-      payment_status: refundData ? (refundData.is_refund_in_progress ? 'REFUND_IN_PROGRESS' : 'REFUND_COMPLETED') : (order.payment_status === 'PENDING' ? 'CANCELLED' : (order.payment_status || 'CANCELLED')),
-      refund_status: refundData ? refundData.refund_status : (order.refund_status || null),
-      refund_status_label: refundData ? refundData.refund_status_label : null,
+      cancellation_status: result.cancellation_status,
+      payment_status: refundData ? (refundData.refund_initiated ? (refundData.is_refund_in_progress ? 'REFUND_IN_PROGRESS' : 'REFUND_COMPLETED') : 'REFUND_FAILED') : (order.payment_status === 'PENDING' ? 'CANCELLED' : (order.payment_status || 'CANCELLED')),
+      refund_status: refundData ? refundData.refund_status : null,
       is_refund_in_progress: refundData ? refundData.is_refund_in_progress : false,
-      is_online_paid: Boolean(isOnlinePaid),
-      refund: refundData
+      policy: result.policy,
+      refund: refundData,
+      cancellation_charge: chargeRecord || null
     });
   } catch (err) {
     console.error('Error cancelling order:', err);
-    res.status(500).json({ success: false, error: 'Failed to cancel order: ' + err.message });
+    return res.status(500).json({ success: false, error: 'Failed to cancel order: ' + err.message });
   }
 }
 
@@ -1603,7 +1547,7 @@ async function getUserRefunds(req, res) {
   try {
     const { userId } = req.params;
     if (!userId) {
-      return res.status(400).json({ success: false, error: 'User ID is required' });
+      return res.status(400).json({ success: false, error: 'Customer ID is required' });
     }
 
     const ordersRes = await query(
@@ -1978,6 +1922,69 @@ async function redirectToWhatsAppOrder(req, res) {
   }
 }
 
+/**
+ * GET /api/orders/:orderId/commission-breakdown
+ * Returns auditable platform commission, GST, Cashfree fee, and merchant payable breakdown for an order.
+ */
+async function getOrderCommissionBreakdown(req, res) {
+  try {
+    const orderId = req.params.orderId || req.params.id;
+    if (!orderId) {
+      return res.status(400).json({ success: false, error: 'Order ID is required' });
+    }
+    const breakdown = await commissionService.getOrderCommissionBreakdown(orderId);
+    if (!breakdown) {
+      return res.status(404).json({ success: false, error: `Order '${orderId}' not found` });
+    }
+    if (req.user && req.user.role === 'vendor' && Number(req.user.vendor_id || req.user.id) !== Number(breakdown.vendor_id)) {
+      return res.status(403).json({ success: false, error: 'Access denied to this order breakdown' });
+    }
+    if (req.user && req.user.role === 'user' && breakdown.user_id && String(req.user.id) !== String(breakdown.user_id)) {
+      return res.status(403).json({ success: false, error: 'Access denied to this order breakdown' });
+    }
+    return res.status(200).json({ success: true, data: breakdown });
+  } catch (err) {
+    console.error('Error fetching order commission breakdown:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch order commission breakdown' });
+  }
+}
+
+/**
+ * GET /api/orders/:orderId/cancellation-preview
+ * Previews exact backend-calculated refund or COD cancellation charge before confirmation.
+ */
+async function getCancellationPreview(req, res) {
+  try {
+    const orderId = req.params.orderId || req.params.id;
+    const roleLower = String(req.user?.role || '').toLowerCase();
+    const initiatedBy = roleLower === 'vendor' ? 'VENDOR' : (['admin', 'super_admin', 'sub_admin'].includes(roleLower) ? 'ADMIN' : 'CUSTOMER');
+    const preview = await cancellationService.previewCancellation({ orderId, initiatedBy });
+    if (!preview) {
+      return res.status(404).json({ success: false, error: `Order '${orderId}' not found` });
+    }
+    return res.status(200).json({ success: true, data: preview });
+  } catch (err) {
+    console.error('Error previewing cancellation:', err);
+    return res.status(500).json({ success: false, error: 'Failed to preview cancellation policy' });
+  }
+}
+
+/**
+ * GET /api/orders/cancellation-charges/outstanding
+ * Fetches outstanding COD cancellation charges for the authenticated customer.
+ */
+async function getCustomerCancellationCharges(req, res) {
+  try {
+    const userId = req.query.user_id || req.params.userId || req.user?.user_id || req.user?.id || null;
+    const customerPhone = req.query.phone || req.query.customer_phone || req.user?.phone || null;
+    const data = await cancellationService.getOutstandingCancellationCharges({ userId, customerPhone });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('Error fetching outstanding cancellation charges:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch outstanding cancellation charges' });
+  }
+}
+
 module.exports = {
   redirectToWhatsAppOrder,
   buildWhatsAppOrderMessage,
@@ -1987,7 +1994,10 @@ module.exports = {
   createOrder,
   updateOrderStatus,
   cancelOrder,
+  getCancellationPreview,
+  getCustomerCancellationCharges,
   getOrderById,
+  getOrderCommissionBreakdown,
   notifyOrderVendor,
   validateCartStock,
   getOrderRefundStatus,

@@ -3,6 +3,8 @@ const { generateTokens, comparePassword, hashPassword } = require('../../utils/a
 const { formatPhoneWithCountryCode, get10DigitPhone } = require('../../utils/phoneUtils');
 const { getVendorReapplicationDiffs } = require('../../services/vendorDiffService');
 const { resolveSocietyId } = require('../../utils/societyContext');
+const { maskAccountNumber, isVendorBankDetailsValid } = require('../../services/paymentEligibilityService');
+const { commissionService } = require('../../services/commissionService');
 
 function sendStandardError(res, statusCode, message, errorCode) {
   return res.status(statusCode).json({
@@ -126,12 +128,36 @@ function serializeVendorForAdmin(v) {
   const rawWhatsapp = v.whatsapp_number || rawPhone;
   const digitsWhatsapp = get10DigitPhone(rawWhatsapp);
 
-  const hasBankDetails = Boolean(String(v.account_number || v.bank_account_number || '').trim() && String(v.ifsc_code || '').trim());
+  const hasBankDetails = isVendorBankDetailsValid(v);
+  const bankVerificationStatus = String(
+    v.bank_verification_status || (hasBankDetails ? 'PENDING_VERIFICATION' : 'NOT_PROVIDED')
+  ).toUpperCase();
+  const payoutEligible = hasBankDetails && bankVerificationStatus === 'VERIFIED';
+  const payoutStatus = v.payout_status || (
+    !hasBankDetails
+      ? 'BANK_DETAILS_REQUIRED'
+      : payoutEligible
+        ? 'ELIGIBLE'
+        : bankVerificationStatus === 'REJECTED'
+          ? 'BLOCKED'
+          : 'PENDING_VERIFICATION'
+  );
+  const maskedBankAccount = maskAccountNumber(v.account_number || v.bank_account_number);
   const acceptedPaymentMethods = hasBankDetails ? ['COD', 'ONLINE', 'UPI'] : ['COD'];
 
   return {
     has_bank_details: hasBankDetails,
     online_payment_available: hasBankDetails,
+    payout_eligible: payoutEligible,
+    bank_verification_status: bankVerificationStatus,
+    payout_status: payoutStatus,
+    account_holder_name: v.account_holder_name || '',
+    bank_name: v.bank_name || '',
+    account_number: maskedBankAccount,
+    masked_account_number: maskedBankAccount,
+    ifsc_code: v.ifsc_code || '',
+    cashfree_vendor_id: v.cashfree_vendor_id || null,
+    bank_verified_at: v.bank_verified_at || null,
     accepted_payment_methods: acceptedPaymentMethods,
     payment_methods: acceptedPaymentMethods,
     merchant_id: Number(v.vendor_id),
@@ -2873,6 +2899,108 @@ async function getSystemAuditTrail(req, res) { return respond(res, 200, [], 'Aud
 async function downloadPaymentInvoice(req, res) { return respond(res, 200, {}, 'Invoice.'); }
 async function updateAdminSecurity(req, res) { return respond(res, 200, {}, 'Security updated.'); }
 
+// ── Module 12: Bank Verification, Commission & Settlement Reporting ─────────────
+async function verifyVendorBankDetails(req, res) {
+  try {
+    const vendorId = req.params.vendorId;
+    const rawStatus = String(req.body?.status || req.body?.bank_verification_status || 'VERIFIED').trim().toUpperCase();
+    const allowed = ['VERIFIED', 'REJECTED', 'PENDING_VERIFICATION'];
+    if (!allowed.includes(rawStatus)) {
+      return sendStandardError(res, 400, `Invalid verification status '${rawStatus}'. Allowed: ${allowed.join(', ')}`, 'INVALID_STATUS');
+    }
+
+    const vRes = await query(`SELECT * FROM vendors WHERE vendor_id = ?`, [Number(vendorId)]);
+    if (!vRes.rows || vRes.rows.length === 0) {
+      return sendStandardError(res, 404, `Merchant ID '${vendorId}' not found.`, 'VENDOR_NOT_FOUND');
+    }
+    const vendor = vRes.rows[0];
+    if (rawStatus === 'VERIFIED' && !isVendorBankDetailsValid(vendor)) {
+      return sendStandardError(res, 400, 'Cannot mark bank details as VERIFIED when valid account number and IFSC are not configured.', 'BANK_DETAILS_REQUIRED');
+    }
+
+    const payoutStatus = rawStatus === 'VERIFIED'
+      ? 'ELIGIBLE'
+      : (rawStatus === 'REJECTED' ? 'BLOCKED' : 'PENDING_VERIFICATION');
+    const cashfreeVendorId = req.body?.cashfree_vendor_id !== undefined
+      ? (String(req.body.cashfree_vendor_id || '').trim() || null)
+      : vendor.cashfree_vendor_id || null;
+
+    const upd = await query(
+      `UPDATE vendors
+       SET bank_verification_status = ?,
+           payout_status = ?,
+           bank_verified_at = CASE WHEN ? = 'VERIFIED' THEN CURRENT_TIMESTAMP ELSE NULL END,
+           cashfree_vendor_id = ?
+       WHERE vendor_id = ?
+       RETURNING *`,
+      [rawStatus, payoutStatus, rawStatus, cashfreeVendorId, Number(vendorId)]
+    );
+
+    return respond(res, 200, serializeVendorForAdmin(upd.rows[0]), `Merchant bank verification status updated to ${rawStatus}.`);
+  } catch (err) {
+    console.error('Error verifying merchant bank details:', err);
+    return sendStandardError(res, 500, 'Failed to update merchant bank verification status.', 'BANK_VERIFY_FAILED');
+  }
+}
+
+async function getOrderCommissionBreakdownAdmin(req, res) {
+  try {
+    const orderId = req.params.orderId;
+    const breakdown = await commissionService.getOrderCommissionBreakdown(orderId);
+    if (!breakdown) {
+      return sendStandardError(res, 404, `Order '${orderId}' not found.`, 'ORDER_NOT_FOUND');
+    }
+    return respond(res, 200, breakdown, 'Order commission breakdown fetched successfully.');
+  } catch (err) {
+    console.error('Error fetching admin order commission breakdown:', err);
+    return sendStandardError(res, 500, 'Failed to fetch order commission breakdown.', 'COMMISSION_BREAKDOWN_FAILED');
+  }
+}
+
+async function getMerchantSettlementDetailsAdmin(req, res) {
+  try {
+    const vendorId = req.params.vendorId;
+    const details = await commissionService.getMerchantSettlementDetails(vendorId);
+    if (!details) {
+      return sendStandardError(res, 404, `Merchant '${vendorId}' not found.`, 'VENDOR_NOT_FOUND');
+    }
+    return respond(res, 200, details, 'Merchant settlement details fetched successfully.');
+  } catch (err) {
+    console.error('Error fetching admin merchant settlement details:', err);
+    return sendStandardError(res, 500, 'Failed to fetch merchant settlement details.', 'SETTLEMENT_FETCH_FAILED');
+  }
+}
+
+async function getPlatformCommissionReportAdmin(req, res) {
+  try {
+    const report = await commissionService.getPlatformCommissionReport(req.query || {});
+    return respond(res, 200, report, 'Platform commission report generated successfully.');
+  } catch (err) {
+    console.error('Error generating platform commission report:', err);
+    return sendStandardError(res, 500, 'Failed to generate platform commission report.', 'COMMISSION_REPORT_FAILED');
+  }
+}
+
+async function getCommissionConfigAdmin(req, res) {
+  try {
+    const cfg = await commissionService.getCommissionConfig();
+    return respond(res, 200, cfg, 'Platform commission configuration fetched successfully.');
+  } catch (err) {
+    console.error('Error fetching commission config:', err);
+    return sendStandardError(res, 500, 'Failed to fetch commission configuration.', 'CONFIG_FETCH_FAILED');
+  }
+}
+
+async function updateCommissionConfigAdmin(req, res) {
+  try {
+    const updated = await commissionService.updateCommissionConfig(req.body || {});
+    return respond(res, 200, updated, 'Platform commission configuration updated successfully.');
+  } catch (err) {
+    console.error('Error updating commission config:', err);
+    return sendStandardError(res, 400, err.message || 'Failed to update commission configuration.', 'CONFIG_UPDATE_FAILED');
+  }
+}
+
 module.exports = {
   getRevenueDashboard,
   downloadPaymentReceipt,
@@ -3035,5 +3163,13 @@ module.exports = {
   // Module 11: Notifications
   listNotifications,
   broadcastNotification,
-  markAllNotificationsRead
+  markAllNotificationsRead,
+
+  // Module 12: Bank Verification, Commission & Settlement Reporting
+  verifyVendorBankDetails,
+  getOrderCommissionBreakdownAdmin,
+  getMerchantSettlementDetailsAdmin,
+  getPlatformCommissionReportAdmin,
+  getCommissionConfigAdmin,
+  updateCommissionConfigAdmin
 };

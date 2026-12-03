@@ -65,9 +65,12 @@ router.put('/merchant/:vendorId/orders/:id/status', authenticateToken, requireVe
 router.post('/merchant/:vendorId/orders/:id/status', authenticateToken, requireVendorOwner, ordersController.updateOrderStatus);
 router.patch('/merchant/:vendorId/orders/:id/status', authenticateToken, requireVendorOwner, ordersController.updateOrderStatus);
 
-// Dedicated Refund Status API for Order
+// Dedicated Refund Status, Cancellation Preview & Commission Breakdown APIs
+router.get('/cancellation-charges/outstanding', authenticateToken, requireAuth, ordersController.getCustomerCancellationCharges);
+router.get('/:orderId/cancellation-preview', authenticateToken, requireAuth, ordersController.getCancellationPreview);
 router.get('/:orderId/refund-status', authenticateToken, requireAuth, ordersController.getOrderRefundStatus);
 router.get('/:orderId/refund', authenticateToken, requireAuth, ordersController.getOrderRefundStatus);
+router.get('/:orderId/commission-breakdown', authenticateToken, requireAuth, ordersController.getOrderCommissionBreakdown);
 
 // GET /api/orders/:orderId - Single order detail lookup
 router.get('/:orderId', authenticateToken, requireAuth, ordersController.getOrderById);

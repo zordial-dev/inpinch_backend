@@ -956,6 +956,109 @@ async function setupTablesPg() {
     CREATE INDEX IF NOT EXISTS idx_sub_reminder_logs_vendor ON subscription_reminder_logs (vendor_id);
     CREATE INDEX IF NOT EXISTS idx_sub_reminder_logs_meta_msg_id ON subscription_reminder_logs (meta_message_id) WHERE meta_message_id IS NOT NULL;
   `).catch(() => {});
+
+  // Commission config, merchant bank verification, and order_commission_ledger
+  const commissionAndBankSqls = [
+    `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS platform_commission_rate DECIMAL(5,2) DEFAULT 5.00`,
+    `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS commission_gst_rate DECIMAL(5,2) DEFAULT 0.00`,
+    `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS cashfree_fee_rate DECIMAL(5,2) DEFAULT 0.00`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bank_verification_status VARCHAR(30) DEFAULT 'NOT_PROVIDED'`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS payout_status VARCHAR(40) DEFAULT 'BANK_DETAILS_REQUIRED'`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bank_verified_at TIMESTAMP WITH TIME ZONE`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS cashfree_vendor_id VARCHAR(120)`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bank_details_updated_at TIMESTAMP WITH TIME ZONE`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS product_gst_amount DECIMAL(10,2) DEFAULT 0.00`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS platform_commission_rate DECIMAL(5,2)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS platform_commission_amount DECIMAL(10,2)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS commission_gst_rate DECIMAL(5,2)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS commission_gst_amount DECIMAL(10,2)`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashfree_fee_amount DECIMAL(10,2) DEFAULT 0.00`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS other_deductions_amount DECIMAL(10,2) DEFAULT 0.00`,
+    `ALTER TABLE orders ADD COLUMN IF NOT EXISTS merchant_payable_amount DECIMAL(10,2)`
+  ];
+  await Promise.all(commissionAndBankSqls.map(s => pgPool.query(s).catch(() => {})));
+
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS order_commission_ledger (
+      id BIGSERIAL PRIMARY KEY,
+      order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+      vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+      payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+      order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+      platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+      commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+      cashfree_settlement_id VARCHAR(120),
+      payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+      eligibility_reason TEXT,
+      refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      disputed_at TIMESTAMP WITH TIME ZONE,
+      calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      reversed_at TIMESTAMP WITH TIME ZONE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_order_commission_ledger_vendor ON order_commission_ledger (vendor_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_order_commission_ledger_status ON order_commission_ledger (settlement_status);
+
+    ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS cancellation_status VARCHAR(50),
+      ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(30),
+      ADD COLUMN IF NOT EXISTS cancel_reason TEXT,
+      ADD COLUMN IF NOT EXISTS new_order_amount DECIMAL(12, 2),
+      ADD COLUMN IF NOT EXISTS cancellation_charge_applied DECIMAL(12, 2) NOT NULL DEFAULT 0.00;
+
+    CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+      charge_id SERIAL PRIMARY KEY,
+      customer_id VARCHAR(128) NOT NULL,
+      customer_phone VARCHAR(30),
+      original_order_id VARCHAR(100) NOT NULL UNIQUE,
+      original_order_amount DECIMAL(12, 2) NOT NULL,
+      cancellation_reason TEXT,
+      cancellation_stage VARCHAR(50) NOT NULL,
+      charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+      charge_amount DECIMAL(12, 2) NOT NULL,
+      status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+      next_order_id VARCHAR(100),
+      collected_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_cancel_charge_customer_status ON cancellation_charge_ledger (customer_id, status);
+    CREATE INDEX IF NOT EXISTS idx_cancel_charge_phone_status ON cancellation_charge_ledger (customer_phone, status);
+    CREATE INDEX IF NOT EXISTS idx_cancel_charge_next_order ON cancellation_charge_ledger (next_order_id);
+
+    CREATE TABLE IF NOT EXISTS order_refund_transactions (
+      refund_tx_id SERIAL PRIMARY KEY,
+      order_id VARCHAR(100) NOT NULL,
+      refund_id VARCHAR(120) UNIQUE,
+      cf_refund_id VARCHAR(120),
+      payment_method VARCHAR(30) NOT NULL,
+      prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+      commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+      refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+      within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+      elapsed_seconds DECIMAL(10, 2),
+      refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+      failure_reason TEXT,
+      initiated_by VARCHAR(50),
+      gateway_response JSONB,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_refund_tx_order_id ON order_refund_transactions (order_id, created_at DESC);
+  `).catch(() => {});
 }
 
 /**

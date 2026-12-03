@@ -274,6 +274,72 @@ CREATE TABLE IF NOT EXISTS services (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS order_commission_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+    vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+    payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+    order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+    platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+    cashfree_settlement_id VARCHAR(120),
+    payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    eligibility_reason TEXT,
+    refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    disputed_at TIMESTAMP WITH TIME ZONE,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_services_vendor_id ON services(vendor_id);
 
 CREATE TABLE IF NOT EXISTS support_tickets (
@@ -386,6 +452,72 @@ CREATE TABLE IF NOT EXISTS coupons (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS order_commission_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+    vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+    payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+    order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+    platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+    cashfree_settlement_id VARCHAR(120),
+    payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    eligibility_reason TEXT,
+    refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    disputed_at TIMESTAMP WITH TIME ZONE,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS coupon_redemptions (
     id BIGSERIAL PRIMARY KEY,
     coupon_id BIGINT REFERENCES coupons(id) ON DELETE CASCADE,
@@ -427,6 +559,72 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS order_commission_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+    vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+    payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+    order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+    platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+    cashfree_settlement_id VARCHAR(120),
+    payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    eligibility_reason TEXT,
+    refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    disputed_at TIMESTAMP WITH TIME ZONE,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS subscription_upgrades (
     upgrade_id BIGSERIAL PRIMARY KEY,
     vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
@@ -466,6 +664,42 @@ CREATE TABLE IF NOT EXISTS subscription_reminder_logs (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS cms_pages (
     page_id BIGSERIAL PRIMARY KEY,
     slug VARCHAR(100) UNIQUE NOT NULL,
@@ -489,6 +723,72 @@ CREATE TABLE IF NOT EXISTS vendor_ratings (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS order_commission_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+    vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+    payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+    order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+    platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+    cashfree_settlement_id VARCHAR(120),
+    payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    eligibility_reason TEXT,
+    refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    disputed_at TIMESTAMP WITH TIME ZONE,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS payments (
     payment_id BIGSERIAL PRIMARY KEY,
     order_id VARCHAR(100),
@@ -507,4 +807,70 @@ CREATE TABLE IF NOT EXISTS payments (
     notes TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_commission_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL UNIQUE REFERENCES orders(order_id) ON DELETE CASCADE,
+    vendor_id BIGINT REFERENCES vendors(vendor_id) ON DELETE SET NULL,
+    payment_method VARCHAR(50) NOT NULL DEFAULT 'COD',
+    order_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    product_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    delivery_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commissionable_base_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    customer_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    platform_commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+    platform_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    commission_gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    commission_gst_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashfree_fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    other_deductions_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    merchant_payable_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    settlement_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_ELIGIBILITY',
+    cashfree_settlement_id VARCHAR(120),
+    payout_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    eligibility_reason TEXT,
+    refunded_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    disputed_at TIMESTAMP WITH TIME ZONE,
+    calculated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cancellation_charge_ledger (
+    charge_id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(128) NOT NULL,
+    customer_phone VARCHAR(30),
+    original_order_id VARCHAR(100) NOT NULL UNIQUE,
+    original_order_amount DECIMAL(12, 2) NOT NULL,
+    cancellation_reason TEXT,
+    cancellation_stage VARCHAR(50) NOT NULL,
+    charge_percentage DECIMAL(5, 2) NOT NULL DEFAULT 50.00,
+    charge_amount DECIMAL(12, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'CANCELLATION_CHARGE_PENDING',
+    next_order_id VARCHAR(100),
+    collected_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS order_refund_transactions (
+    refund_tx_id SERIAL PRIMARY KEY,
+    order_id VARCHAR(100) NOT NULL,
+    refund_id VARCHAR(120) UNIQUE,
+    cf_refund_id VARCHAR(120),
+    payment_method VARCHAR(30) NOT NULL,
+    prepaid_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    commission_deducted DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    refund_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    within_free_window BOOLEAN NOT NULL DEFAULT FALSE,
+    elapsed_seconds DECIMAL(10, 2),
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'REFUND_PENDING',
+    failure_reason TEXT,
+    initiated_by VARCHAR(50),
+    gateway_response JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
