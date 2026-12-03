@@ -20,6 +20,7 @@ const categoryStoresQuerySchema = {
     search: z.string().trim().max(100, 'search term must not exceed 100 characters').optional(),
     q: z.string().trim().max(100, 'search query must not exceed 100 characters').optional(),
     city: z.string().trim().max(100, 'city must not exceed 100 characters').optional(),
+    area: z.string().trim().max(100, 'area must not exceed 100 characters').optional(),
     type: z.enum(['all', 'product', 'service']).optional().default('all'),
     society_id: z.union([
       z.coerce.number().int().positive(),
@@ -94,9 +95,32 @@ const storeServicesQuerySchema = {
   }).passthrough()
 };
 
+/**
+ * Zod validation schema for Live Search Autocomplete endpoint:
+ * GET /api/public/search/suggestions
+ */
+const searchSuggestionsQuerySchema = {
+  query: z.object({
+    q: z.string().trim().max(100, 'search query must not exceed 100 characters').optional(),
+    search: z.string().trim().max(100, 'search term must not exceed 100 characters').optional(),
+    city: z.string().trim().max(100, 'city must not exceed 100 characters').optional(),
+    area: z.string().trim().max(100, 'area must not exceed 100 characters').optional(),
+    society_id: z.union([
+      z.coerce.number().int().positive(),
+      z.string().trim()
+    ]).optional(),
+    societyId: z.union([
+      z.coerce.number().int().positive(),
+      z.string().trim()
+    ]).optional(),
+    limit: z.coerce.number().int('limit must be an integer').min(1, 'limit must be at least 1').max(10, 'limit cannot exceed 10').optional().default(5)
+  }).passthrough()
+};
+
 module.exports = {
   categoryStoresQuerySchema,
   categoryDetailParamSchema,
   storeProductsQuerySchema,
-  storeServicesQuerySchema
+  storeServicesQuerySchema,
+  searchSuggestionsQuerySchema
 };

@@ -9,7 +9,8 @@ const {
   categoryStoresQuerySchema,
   categoryDetailParamSchema,
   storeProductsQuerySchema,
-  storeServicesQuerySchema
+  storeServicesQuerySchema,
+  searchSuggestionsQuerySchema
 } = require('../../schemas/storeDiscoverySchema');
 
 // ── City Selection Endpoints ─────────────────────────────────
@@ -44,6 +45,9 @@ router.get('/categories/:categoryId', validateRequest(categoryDetailParamSchema)
 // ── Unified Discovery Endpoints ──────────────────────────────
 // GET /api/public/discover - Search and filter products & services by city, category, subcategory, keyword
 router.get('/discover', validateRequest(discoverQuerySchema), publicDiscoveryController.discover);
+
+// GET /api/public/search/suggestions - Lightweight live autocomplete suggestions (categories, stores, items)
+router.get('/search/suggestions', validateRequest(searchSuggestionsQuerySchema), publicDiscoveryController.getSearchSuggestions);
 
 // ── Public Store Catalog Endpoints (Paginated, max limit 50) ──
 // GET /api/public/stores/:id/products & /items - Paginated catalog items
