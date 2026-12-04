@@ -17,6 +17,7 @@ const { isVendorBankDetailsValid } = require('./paymentEligibilityService');
  * - Does NOT trigger actual Cashfree payouts until Cashfree Easy Split onboarding & approval.
  */
 
+const DEFAULT_PLATFORM_FEE_ENABLED = false;
 const DEFAULT_COMMISSION_RATE = 5.00;
 const DEFAULT_COMMISSION_GST_RATE = 0.00;
 const DEFAULT_CASHFREE_FEE_RATE = 0.00;
@@ -33,18 +34,29 @@ function toRupees(paise) {
 
 class CommissionService {
   /**
-   * Loads configurable commission & tax rates from platform_config (fallback to env / 5.00%).
+   * Loads configurable commission & tax rates from platform_config.
+   * When platform_fee_enabled is false, active platform_commission_rate and commission_gst_rate
+   * evaluate to 0.00 while preserving configured_platform_commission_rate (e.g. 5.00%) for future activation.
    */
   async getCommissionConfig(execQuery = query) {
     let dbRow = null;
     try {
       const res = await execQuery(
-        `SELECT platform_commission_rate, commission_gst_rate, cashfree_fee_rate
+        `SELECT platform_fee_enabled, platform_commission_rate, commission_gst_rate, cashfree_fee_rate
          FROM platform_config
          LIMIT 1`
       );
       dbRow = res.rows?.[0] || null;
     } catch (_) {}
+
+    const envEnabledRaw = process.env.PLATFORM_FEE_ENABLED;
+    const envEnabled = envEnabledRaw !== undefined
+      ? ['true', '1', 'yes', 'on'].includes(String(envEnabledRaw).trim().toLowerCase())
+      : null;
+
+    const platformFeeEnabled = (dbRow?.platform_fee_enabled !== null && dbRow?.platform_fee_enabled !== undefined)
+      ? Boolean(dbRow.platform_fee_enabled)
+      : (envEnabled !== null ? envEnabled : DEFAULT_PLATFORM_FEE_ENABLED);
 
     const envComm = process.env.PLATFORM_COMMISSION_RATE !== undefined ? Number(process.env.PLATFORM_COMMISSION_RATE) : null;
     const envCommGst = process.env.COMMISSION_GST_RATE !== undefined ? Number(process.env.COMMISSION_GST_RATE) : null;
@@ -62,20 +74,27 @@ class CommissionService {
       ? Number(dbRow.cashfree_fee_rate)
       : (Number.isFinite(envCfFee) ? envCfFee : DEFAULT_CASHFREE_FEE_RATE);
 
+    const configuredRate = Math.max(0, Math.min(100, Number(commissionRate.toFixed(2))));
+    const configuredGstRate = Math.max(0, Math.min(28, Number(commissionGstRate.toFixed(2))));
+
     return {
-      platform_commission_rate: Math.max(0, Math.min(100, Number(commissionRate.toFixed(2)))),
-      commission_gst_rate: Math.max(0, Math.min(28, Number(commissionGstRate.toFixed(2)))),
+      platform_fee_enabled: platformFeeEnabled,
+      configured_platform_commission_rate: configuredRate,
+      configured_commission_gst_rate: configuredGstRate,
+      platform_commission_rate: platformFeeEnabled ? configuredRate : 0.00,
+      commission_gst_rate: platformFeeEnabled ? configuredGstRate : 0.00,
       cashfree_fee_rate: Math.max(0, Math.min(20, Number(cashfreeFeeRate.toFixed(2))))
     };
   }
 
   /**
-   * Updates configurable commission rates in platform_config (Super Admin only).
+   * Updates configurable commission rates / enablement flag in platform_config (Super Admin only).
    */
-  async updateCommissionConfig({ platform_commission_rate, commission_gst_rate, cashfree_fee_rate } = {}) {
+  async updateCommissionConfig({ platform_fee_enabled, platform_commission_rate, commission_gst_rate, cashfree_fee_rate } = {}) {
     const current = await this.getCommissionConfig();
-    const nextComm = platform_commission_rate !== undefined ? Number(platform_commission_rate) : current.platform_commission_rate;
-    const nextGst = commission_gst_rate !== undefined ? Number(commission_gst_rate) : current.commission_gst_rate;
+    const nextEnabled = platform_fee_enabled !== undefined ? Boolean(platform_fee_enabled) : current.platform_fee_enabled;
+    const nextComm = platform_commission_rate !== undefined ? Number(platform_commission_rate) : current.configured_platform_commission_rate;
+    const nextGst = commission_gst_rate !== undefined ? Number(commission_gst_rate) : current.configured_commission_gst_rate;
     const nextCf = cashfree_fee_rate !== undefined ? Number(cashfree_fee_rate) : current.cashfree_fee_rate;
 
     if (!Number.isFinite(nextComm) || nextComm < 0 || nextComm > 100) {
@@ -90,18 +109,15 @@ class CommissionService {
 
     await query(
       `UPDATE platform_config
-       SET platform_commission_rate = ?,
+       SET platform_fee_enabled = ?,
+           platform_commission_rate = ?,
            commission_gst_rate = ?,
            cashfree_fee_rate = ?,
            updated_at = CURRENT_TIMESTAMP`,
-      [nextComm, nextGst, nextCf]
+      [nextEnabled, nextComm, nextGst, nextCf]
     );
 
-    return {
-      platform_commission_rate: Number(nextComm.toFixed(2)),
-      commission_gst_rate: Number(nextGst.toFixed(2)),
-      cashfree_fee_rate: Number(nextCf.toFixed(2))
-    };
+    return this.getCommissionConfig();
   }
 
   /**
@@ -137,6 +153,7 @@ class CommissionService {
       item_subtotal: toRupees(subtotalPaise),
       coupon_discount: toRupees(discountPaise),
       net_item_subtotal: toRupees(netSubtotalPaise),
+      platform_fee_enabled: cfg.platform_fee_enabled,
       platform_fee_percentage: Number(feeRate.toFixed(2)),
       platform_fee_amount: toRupees(platformFeePaise),
       delivery_charge: toRupees(deliveryPaise),

@@ -959,6 +959,7 @@ async function setupTablesPg() {
 
   // Commission config, merchant bank verification, and order_commission_ledger
   const commissionAndBankSqls = [
+    `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS platform_fee_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS platform_commission_rate DECIMAL(5,2) DEFAULT 5.00`,
     `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS commission_gst_rate DECIMAL(5,2) DEFAULT 0.00`,
     `ALTER TABLE platform_config ADD COLUMN IF NOT EXISTS cashfree_fee_rate DECIMAL(5,2) DEFAULT 0.00`,
