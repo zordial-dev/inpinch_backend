@@ -30,9 +30,10 @@ router.get('/merchant/:merchantId', authenticateToken, requireVendorOwner, order
 router.post(['/cart/add', '/cart', '/cart/items', '/cart/item'], authenticateToken, requireUser, validateRequest(cartAddSchema), cartController.addToCart);
 router.get(['/cart', '/cart/items'], authenticateToken, requireUser, cartController.getCart);
 
-// Validate Cart Stock & Availability before checkout (Public / Cart Check)
+// Validate Cart Stock & Authoritative Checkout Bill Summary before checkout
 router.post('/check-stock', ordersController.validateCartStock);
 router.post('/validate-cart', ordersController.validateCartStock);
+router.post('/checkout-summary', ordersController.getCheckoutSummary);
 
 // Customer Coupon Validation & Available Order Coupons
 router.get('/coupons', authenticateToken, couponController.listAvailableCustomerCoupons);

@@ -603,6 +603,7 @@ async function createOrder(req, res) {
     let newOrderAmount = numTotal;
     let cancellationChargeApplied = 0;
     let attachedCharges = { charge_ids: [], total_outstanding_charge: 0.00, charges: [] };
+    let checkoutBreakdown = null;
 
     await withTransaction(async (txQuery) => {
       // 1. If a coupon code is applied, lock & validate coupon atomically inside this transaction
@@ -620,14 +621,6 @@ async function createOrder(req, res) {
         appliedCouponId = couponValidation.coupon_id;
         appliedCouponCode = couponValidation.coupon_code;
         discountAmount = couponValidation.discount_amount;
-        numTotal = couponValidation.final_payable_amount;
-        newOrderAmount = numTotal;
-
-        if (discountAmount > 0 && numTotal === 0) {
-          zeroPayableViaCoupon = true;
-          paymentStatus = 'PAID';
-          paymentMethod = 'COUPON';
-        }
       }
 
       // 1b. Attach any outstanding COD cancellation charges for this customer atomically
@@ -637,23 +630,37 @@ async function createOrder(req, res) {
         customerPhone: rawPhone
       });
       cancellationChargeApplied = Number(attachedCharges.total_outstanding_charge || 0);
-      if (cancellationChargeApplied > 0) {
-        if (zeroPayableViaCoupon) {
-          zeroPayableViaCoupon = false;
-          paymentStatus = 'PENDING';
-          paymentMethod = isCashfree ? 'CASHFREE' : 'COD';
-        }
-        numTotal = Math.round((newOrderAmount + cancellationChargeApplied) * 100) / 100;
+
+      // 1c. Compute authoritative checkout Bill Summary including 5% platform fee on net item subtotal
+      checkoutBreakdown = await commissionService.calculateCheckoutBreakdown({
+        itemSubtotal: authoritativeSubtotal,
+        couponDiscount: discountAmount,
+        deliveryCharge,
+        applicableGst: 0,
+        outstandingCancellationCharge: cancellationChargeApplied,
+        exec: txQuery
+      });
+
+      newOrderAmount = checkoutBreakdown.new_order_payable;
+      numTotal = checkoutBreakdown.total_payable;
+
+      if (discountAmount > 0 && numTotal === 0) {
+        zeroPayableViaCoupon = true;
+        paymentStatus = 'PAID';
+        paymentMethod = 'COUPON';
+      } else {
+        zeroPayableViaCoupon = false;
       }
 
-      // 2. Insert Order record with authoritative server-calculated subtotal, coupon discount, cancellation charge, and final payable total
+      // 2. Insert Order record with authoritative server-calculated subtotal, coupon discount, 5% platform fee, cancellation charge, and final payable total
       await txQuery(
         `INSERT INTO orders (
            order_id, user_id, vendor_id, society_id,
            subtotal_amount, delivery_charge, coupon_id, coupon_code, discount_amount,
+           platform_commission_rate, platform_commission_amount, product_gst_amount,
            new_order_amount, cancellation_charge_applied, total_amount,
            status, payment_status, payment_method, paid_at, customer_phone, delivery_address, created_at, customer_name, remarks
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           resolvedUserId || 'usr_anonymous',
@@ -664,6 +671,9 @@ async function createOrder(req, res) {
           appliedCouponId,
           appliedCouponCode,
           discountAmount,
+          checkoutBreakdown.platform_fee_percentage,
+          checkoutBreakdown.platform_fee_amount,
+          checkoutBreakdown.applicable_gst,
           newOrderAmount,
           cancellationChargeApplied,
           numTotal,
@@ -882,12 +892,20 @@ async function createOrder(req, res) {
           : 'Order placed successfully via Cash on Delivery.'),
       order_id: orderId,
       subtotal_amount: authoritativeSubtotal,
+      item_subtotal: checkoutBreakdown.item_subtotal,
       original_amount: authoritativeSubtotal,
       delivery_charge: deliveryCharge,
       coupon_code: appliedCouponCode,
       discount_amount: discountAmount,
+      coupon_discount: checkoutBreakdown.coupon_discount,
+      net_item_subtotal: checkoutBreakdown.net_item_subtotal,
+      platform_fee_percentage: checkoutBreakdown.platform_fee_percentage,
+      platform_fee_amount: checkoutBreakdown.platform_fee_amount,
+      applicable_gst: checkoutBreakdown.applicable_gst,
+      total_payable: numTotal,
       total_amount: numTotal,
       final_amount: numTotal,
+      bill_summary: checkoutBreakdown,
       zero_payable: zeroPayableViaCoupon,
       merchant_id: Number(vendor_id),
       vendor_id: Number(vendor_id),
@@ -937,13 +955,20 @@ async function createOrder(req, res) {
         date: createdAt,
         created_at: createdAt,
         subtotal_amount: authoritativeSubtotal,
+        item_subtotal: checkoutBreakdown.item_subtotal,
         delivery_charge: deliveryCharge,
         coupon_code: appliedCouponCode,
         discount_amount: discountAmount,
+        coupon_discount: checkoutBreakdown.coupon_discount,
+        net_item_subtotal: checkoutBreakdown.net_item_subtotal,
+        platform_fee_percentage: checkoutBreakdown.platform_fee_percentage,
+        platform_fee_amount: checkoutBreakdown.platform_fee_amount,
+        applicable_gst: checkoutBreakdown.applicable_gst,
         new_order_amount: newOrderAmount,
         cancellation_charge_applied: cancellationChargeApplied,
         outstanding_cancellation_charge: cancellationChargeApplied,
         cancellation_charges: attachedCharges.charges || [],
+        total_payable: numTotal,
         total_amount: numTotal,
         items: populatedItems.map(i => ({
           item_id: Number(i.item_id || 1),
@@ -1789,11 +1814,27 @@ async function validateCartStock(req, res) {
       });
     }
 
-    // Evaluate cart payment eligibility for checkout UI
+    // Evaluate cart payment eligibility & checkout Bill Summary for checkout UI
     const targetVendorId = req.body.vendor_id || req.body.vendorId || validationResults[0]?.vendor_id || null;
     const cartEligibility = await checkOrderPaymentEligibility({
       vendor_id: targetVendorId,
       items: validationResults
+    }).catch(() => null);
+
+    const validatedSubtotal = validationResults.reduce((acc, r) => acc + ((Number(r.price) || 0) * (Number(r.requested_quantity) || 0)), 0);
+    let vendorDelivery = 0;
+    if (targetVendorId) {
+      const vDelRes = await query(`SELECT delivery_charge FROM vendors WHERE vendor_id = ? LIMIT 1`, [targetVendorId]).catch(() => ({ rows: [] }));
+      if (vDelRes.rows?.[0]?.delivery_charge !== undefined && vDelRes.rows[0].delivery_charge !== null) {
+        vendorDelivery = Math.max(0, Number(vDelRes.rows[0].delivery_charge) || 0);
+      }
+    }
+    const checkoutSummary = await commissionService.calculateCheckoutBreakdown({
+      itemSubtotal: validatedSubtotal,
+      couponDiscount: 0,
+      deliveryCharge: vendorDelivery,
+      applicableGst: 0,
+      outstandingCancellationCharge: 0
     }).catch(() => null);
 
     return res.status(200).json({
@@ -1805,11 +1846,113 @@ async function validateCartStock(req, res) {
       is_online_eligible: Boolean(cartEligibility?.is_online_eligible),
       eligible_methods: cartEligibility?.eligible_methods || ['COD'],
       default_payment_method: cartEligibility?.default_method || 'COD',
+      checkout_summary: checkoutSummary,
       items: validationResults
     });
   } catch (err) {
     console.error('Error validating cart stock:', err);
     return res.status(500).json({ success: false, error: 'Failed to validate stock', message: err.message });
+  }
+}
+
+/**
+ * POST /api/orders/checkout-summary (also /api/checkout/summary, /api/cart/summary)
+ * Authoritative server-side Checkout Bill Summary including 5% platform fee on net item subtotal.
+ */
+async function getCheckoutSummary(req, res) {
+  try {
+    const body = req.body || {};
+    const items = body.items || body.order_items || body.cart_items;
+    let vendorId = body.vendor_id || body.merchant_id || body.vendorId || body.merchantId || null;
+    const rawCouponCode = body.coupon_code !== undefined ? body.coupon_code
+      : (body.couponCode !== undefined ? body.couponCode : (body.promo_code || body.promoCode || null));
+    const userId = body.user_id || req.user?.user_id || req.user?.id || null;
+    const customerPhone = body.customer_phone || body.phone || req.user?.phone || null;
+
+    let itemSubtotal = 0;
+    if (Array.isArray(items) && items.length > 0) {
+      for (const item of items) {
+        const rawItemId = item.item_id || item.itemId || item.id;
+        const qty = Number(item.quantity || item.qty || 1);
+        if (!rawItemId || Number.isNaN(qty) || qty <= 0) {
+          return res.status(400).json({ success: false, error: 'Each item must have a valid item_id and positive quantity.' });
+        }
+        const itemRes = await query(`SELECT item_id, vendor_id, price FROM items WHERE item_id = ? LIMIT 1`, [rawItemId]);
+        if (!itemRes.rows || itemRes.rows.length === 0) {
+          return res.status(404).json({ success: false, error: `Item #${rawItemId} not found in catalog.` });
+        }
+        const dbItem = itemRes.rows[0];
+        if (!vendorId) vendorId = dbItem.vendor_id;
+        itemSubtotal += Math.round(Number(dbItem.price || 0) * 100) / 100 * qty;
+      }
+      itemSubtotal = Math.round(itemSubtotal * 100) / 100;
+    } else if (body.item_subtotal !== undefined || body.subtotal !== undefined || body.order_amount !== undefined) {
+      itemSubtotal = Math.max(0, Number(body.item_subtotal ?? body.subtotal ?? body.order_amount) || 0);
+    } else {
+      return res.status(400).json({ success: false, error: 'items array or item_subtotal is required.' });
+    }
+
+    let deliveryCharge = 0;
+    if (vendorId) {
+      const vRes = await query(`SELECT delivery_charge FROM vendors WHERE vendor_id = ? LIMIT 1`, [vendorId]).catch(() => ({ rows: [] }));
+      if (vRes.rows?.[0]?.delivery_charge !== undefined && vRes.rows[0].delivery_charge !== null) {
+        deliveryCharge = Math.max(0, Number(vRes.rows[0].delivery_charge) || 0);
+      }
+    } else if (body.delivery_charge !== undefined) {
+      deliveryCharge = Math.max(0, Number(body.delivery_charge) || 0);
+    }
+
+    let couponDiscount = 0;
+    let appliedCouponCode = null;
+    if (rawCouponCode && String(rawCouponCode).trim()) {
+      const cpnVal = await couponService.validateCouponForOrder({
+        couponCode: rawCouponCode,
+        orderAmount: itemSubtotal,
+        deliveryCharge,
+        userId,
+        customerPhone,
+        vendorId
+      });
+      couponDiscount = cpnVal.discount_amount;
+      appliedCouponCode = cpnVal.coupon_code;
+    }
+
+    let outstandingCancellationCharge = 0;
+    if (userId || customerPhone) {
+      const chg = await cancellationService.getOutstandingCancellationCharges({ userId, customerPhone }).catch(() => ({ total_outstanding_charge: 0 }));
+      outstandingCancellationCharge = Number(chg.total_outstanding_charge || 0);
+    }
+
+    const summary = await commissionService.calculateCheckoutBreakdown({
+      itemSubtotal,
+      couponDiscount,
+      deliveryCharge,
+      applicableGst: 0,
+      outstandingCancellationCharge
+    });
+
+    const responseData = {
+      ...summary,
+      coupon_code: appliedCouponCode
+    };
+
+    return res.status(200).json({
+      success: true,
+      ...responseData,
+      data: responseData,
+      summary: responseData
+    });
+  } catch (err) {
+    if (err instanceof CouponError) {
+      return res.status(err.statusCode || 400).json({
+        success: false,
+        error: err.message,
+        code: err.errorCode,
+        details: err.details
+      });
+    }
+    console.error('Error computing checkout summary:', err);
+    return res.status(500).json({ success: false, error: 'Failed to compute checkout summary' });
   }
 }
 
@@ -2000,6 +2143,7 @@ module.exports = {
   getOrderCommissionBreakdown,
   notifyOrderVendor,
   validateCartStock,
+  getCheckoutSummary,
   getOrderRefundStatus,
   getUserRefunds,
   getPaymentEligibility
