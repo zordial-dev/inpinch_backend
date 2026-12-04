@@ -4,27 +4,24 @@ const authConfig = require('../config/auth');
 const ADMIN_ROLES = ['admin', 'super_admin', 'superadmin', 'sub_admin'];
 
 /**
- * Extracts and verifies JWT access token from request headers or query params.
- * Attaches user payload to req.user if valid.
+ * Shared helper: extracts Bearer/query/body token and verifies it against the configured JWT secret.
  */
-function authenticateToken(req, res, next) {
+function extractAndVerifyToken(req) {
   const authHeader = req.headers['authorization'] || req.headers['Authorization'];
   const token = (authHeader && authHeader.startsWith('Bearer '))
     ? authHeader.split(' ')[1]
     : (req.headers['x-access-token'] || req.query.token || req.body?.token);
 
-  if (!token) {
-    req.user = null;
-    return next();
-  }
+  if (!token) return null;
+  return verifyJwt(token, authConfig.jwt.secret) || null;
+}
 
-  const payload = verifyJwt(token, authConfig.jwt.secret);
-  if (payload) {
-    req.user = payload;
-  } else {
-    req.user = null;
-  }
-
+/**
+ * Extracts and verifies JWT access token from request headers or query params.
+ * Attaches user payload to req.user if valid.
+ */
+function authenticateToken(req, res, next) {
+  req.user = extractAndVerifyToken(req);
   next();
 }
 
@@ -33,18 +30,7 @@ function authenticateToken(req, res, next) {
  */
 function ensureAuthenticated(req) {
   if (req.user !== undefined) return;
-  const authHeader = req.headers['authorization'] || req.headers['Authorization'];
-  const token = (authHeader && authHeader.startsWith('Bearer '))
-    ? authHeader.split(' ')[1]
-    : (req.headers['x-access-token'] || req.query.token || req.body?.token);
-
-  if (!token) {
-    req.user = null;
-    return;
-  }
-
-  const payload = verifyJwt(token, authConfig.jwt.secret);
-  req.user = payload || null;
+  req.user = extractAndVerifyToken(req);
 }
 
 /**

@@ -1,6 +1,5 @@
 const { verifyJwt } = require('../utils/auth');
 const authConfig = require('../config/auth');
-const { query } = require('../models/db');
 
 /**
  * Standardized Error Response Formatter for Admin Panel API v3.0.0
