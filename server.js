@@ -8,6 +8,7 @@ if (!process.env.DATABASE_URL && !process.env.MESSAGECENTRAL_AUTH_TOKEN) {
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
+const os = require('os');
 const { initDb, closeDb, query } = require('./src/models/db');
 const { validateEnv } = require('./src/config/env');
 const { startSubscriptionCron } = require('./src/cron');
@@ -220,7 +221,24 @@ async function bootServer() {
         const { initSocket } = require('./src/socket');
 
         const server = app.listen(PORT, '0.0.0.0', () => {
-            console.log(`🚀 InPinch Server running on http://localhost:${PORT} | Docs: http://localhost:${PORT}/api-docs`);
+            const addr = server.address();
+            const boundHost = typeof addr === 'object' && addr ? addr.address : '0.0.0.0';
+            const boundPort = typeof addr === 'object' && addr ? addr.port : PORT;
+            const nets = os.networkInterfaces();
+            const lanIps = [];
+            for (const ifaceList of Object.values(nets)) {
+                for (const net of (ifaceList || [])) {
+                    if (net.family === 'IPv4' && !net.internal) {
+                        lanIps.push(net.address);
+                    }
+                }
+            }
+            console.log(`🚀 InPinch Server listening on ${boundHost}:${boundPort}`);
+            console.log(`   ➜ Local:   http://localhost:${boundPort} (127.0.0.1:${boundPort})`);
+            if (lanIps.length > 0) {
+                lanIps.forEach((ip) => console.log(`   ➜ Network: http://${ip}:${boundPort}`));
+            }
+            console.log(`   ➜ Docs:    http://localhost:${boundPort}/api-docs`);
         }).on('error', (err) => {
             if (err.code === 'EADDRINUSE') {
                 logger.error(`Port ${PORT} is already in use by another Node process. Run 'npx kill-port ${PORT}' or 'taskkill /F /IM node.exe' to free port ${PORT}.`);

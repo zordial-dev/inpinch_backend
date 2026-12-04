@@ -130,7 +130,6 @@ router.use(['/api/user-profile', '/user-profile', '/api/user'], userRoutes); // 
 router.use('/api/orders', orderRoutes);             // Customer orders & status pipeline
 router.use('/api/vendorPanel', vendorPanelRoutes);  // Vendor dashboard & inventory
 router.use('/api/merchantPanel', vendorPanelRoutes); // Merchant dashboard & inventory alias
-router.use('/api/merchantPanel', vendorPanelRoutes); // Merchant dashboard & inventory alias
 router.use(['/api/admin', '/api/admin/panel'], adminRoutes);               // Admin portal
 router.use('/api/auth', authRoutes);                 // Admin Auth & Profile
 router.use('/api/sub-admins', subAdminsRoutes);      // Sub-Admins & RBAC

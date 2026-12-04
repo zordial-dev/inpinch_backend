@@ -1,6 +1,5 @@
 const express = require('express');
 const router = express.Router();
-const adminController = require('../../controllers/Admin/adminController');
 const adminPanelController = require('../../controllers/Admin/adminPanelController');
 const couponController = require('../../controllers/Admin/couponController');
 const { authenticateAdminToken, requireSuperAdmin } = require('../../middleware/adminAuth');

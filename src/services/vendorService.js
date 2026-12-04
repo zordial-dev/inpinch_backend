@@ -1,5 +1,4 @@
 const { query, withTransaction } = require('../models/db');
-const paymentService = require('./paymentService');
 const { normalizeImageUrl, DEFAULT_PRODUCT_SERVICE_IMAGE } = require('../utils/imageUtils');
 const { recordVendorFieldChanges } = require('./vendorDiffService');
 const { formatISTISO, formatISTReadable } = require('../utils/time');
