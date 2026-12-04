@@ -252,7 +252,20 @@ class CouponController {
         vendorId
       });
 
-      return sendStandardResponse(res, 200, validation, validation.message);
+      const { commissionService } = require('../../services/commissionService');
+      const checkoutBreakdown = await commissionService.calculateCheckoutBreakdown({
+        itemSubtotal: orderAmount,
+        couponDiscount: validation.discount_amount,
+        deliveryCharge,
+        applicableGst: 0,
+        outstandingCancellationCharge: 0
+      });
+
+      return sendStandardResponse(res, 200, {
+        ...validation,
+        ...checkoutBreakdown,
+        final_payable_amount: checkoutBreakdown.total_payable
+      }, validation.message);
     } catch (err) {
       return handleCouponError(res, err, 'Failed to validate coupon');
     }

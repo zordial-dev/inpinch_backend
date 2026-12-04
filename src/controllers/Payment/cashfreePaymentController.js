@@ -85,7 +85,16 @@ async function createOrderPaymentSession(req, res) {
               forUpdate: true
             });
 
-            const newTotal = validation.final_payable_amount;
+            const checkoutBreakdown = await commissionService.calculateCheckoutBreakdown({
+              itemSubtotal: eligibleSubtotal,
+              couponDiscount: validation.discount_amount,
+              deliveryCharge,
+              applicableGst: Number(lockedOrd.product_gst_amount || 0),
+              outstandingCancellationCharge: Number(lockedOrd.cancellation_charge_applied || 0),
+              exec: txQuery
+            });
+
+            const newTotal = checkoutBreakdown.total_payable;
             const zeroPayable = validation.discount_amount > 0 && newTotal === 0;
 
             const updatedOrderRes = await txQuery(
@@ -94,6 +103,9 @@ async function createOrderPaymentSession(req, res) {
                    coupon_id = ?,
                    coupon_code = ?,
                    discount_amount = ?,
+                   platform_commission_rate = ?,
+                   platform_commission_amount = ?,
+                   new_order_amount = ?,
                    total_amount = ?,
                    payment_status = CASE WHEN ? THEN 'PAID' ELSE payment_status END,
                    payment_method = CASE WHEN ? THEN 'COUPON' ELSE payment_method END,
@@ -105,6 +117,9 @@ async function createOrderPaymentSession(req, res) {
                 validation.coupon_id,
                 validation.coupon_code,
                 validation.discount_amount,
+                checkoutBreakdown.platform_fee_percentage,
+                checkoutBreakdown.platform_fee_amount,
+                checkoutBreakdown.new_order_payable,
                 newTotal,
                 zeroPayable,
                 zeroPayable,

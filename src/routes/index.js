@@ -648,6 +648,11 @@ router.post([
   '/api/cart/validate'
 ], ordersController.validateCartStock);
 
+router.post([
+  '/api/checkout/summary',
+  '/api/cart/summary'
+], ordersController.getCheckoutSummary);
+
 router.get([
   '/api/items/:id/stock',
   '/api/products/:id/stock',

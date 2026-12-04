@@ -105,6 +105,50 @@ class CommissionService {
   }
 
   /**
+   * Computes customer-facing checkout Bill Summary using authoritative backend commission config.
+   * Formula:
+   *   net_item_subtotal = MAX(0, item_subtotal - coupon_discount)
+   *   platform_fee_amount = net_item_subtotal * platform_fee_percentage / 100
+   *   total_payable = net_item_subtotal + platform_fee_amount + delivery_charge + applicable_gst + outstanding_cancellation_charge
+   */
+  async calculateCheckoutBreakdown({
+    itemSubtotal = 0,
+    couponDiscount = 0,
+    deliveryCharge = 0,
+    applicableGst = 0,
+    outstandingCancellationCharge = 0,
+    exec = query
+  } = {}) {
+    const cfg = await this.getCommissionConfig(exec);
+    const feeRate = Number(cfg.platform_commission_rate ?? DEFAULT_COMMISSION_RATE);
+
+    const subtotalPaise = Math.max(0, toPaise(itemSubtotal));
+    const discountPaise = Math.min(subtotalPaise, Math.max(0, toPaise(couponDiscount)));
+    const netSubtotalPaise = Math.max(0, subtotalPaise - discountPaise);
+    const platformFeePaise = Math.round((netSubtotalPaise * feeRate) / 100);
+    const deliveryPaise = Math.max(0, toPaise(deliveryCharge));
+    const gstPaise = Math.max(0, toPaise(applicableGst));
+    const cancelChargePaise = Math.max(0, toPaise(outstandingCancellationCharge));
+
+    const newOrderPayablePaise = netSubtotalPaise + platformFeePaise + deliveryPaise + gstPaise;
+    const totalPayablePaise = newOrderPayablePaise + cancelChargePaise;
+
+    return {
+      item_subtotal: toRupees(subtotalPaise),
+      coupon_discount: toRupees(discountPaise),
+      net_item_subtotal: toRupees(netSubtotalPaise),
+      platform_fee_percentage: Number(feeRate.toFixed(2)),
+      platform_fee_amount: toRupees(platformFeePaise),
+      delivery_charge: toRupees(deliveryPaise),
+      delivery_charge_label: deliveryPaise === 0 ? 'FREE' : `₹${toRupees(deliveryPaise)}`,
+      applicable_gst: toRupees(gstPaise),
+      outstanding_cancellation_charge: toRupees(cancelChargePaise),
+      new_order_payable: toRupees(newOrderPayablePaise),
+      total_payable: toRupees(totalPayablePaise)
+    };
+  }
+
+  /**
    * Pure decimal-safe monetary breakdown calculation in integer paise.
    * Commission base = MAX(0, subtotal - discount), excluding delivery & product GST.
    */
@@ -290,7 +334,8 @@ class CommissionService {
         customerPaidAmount: totalPaid,
         commissionRate: cfg.platform_commission_rate,
         commissionGstRate: cfg.commission_gst_rate,
-        cashfreeFeeRate: paymentMethod === 'CASHFREE' ? cfg.cashfree_fee_rate : 0
+        cashfreeFeeRate: paymentMethod === 'CASHFREE' ? cfg.cashfree_fee_rate : 0,
+        otherDeductionsAmount: Number(ord.other_deductions_amount || 0) + Number(ord.cancellation_charge_applied || 0)
       });
 
       const elig = this.evaluateSettlementEligibility({ order: ord, vendor: ord });
