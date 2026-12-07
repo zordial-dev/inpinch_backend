@@ -23,8 +23,8 @@ function parseInputDate(inputDate) {
       return new Date(s + 'T00:00:00+05:30');
     }
     // SQL TIMESTAMP WITHOUT TIME ZONE (e.g. '2026-11-02 15:36:54')
-    // In this system, raw database timestamps without timezone represent IST wall-clock time
-    const d = new Date(s.replace(' ', 'T') + '+05:30');
+    // PostgreSQL stores CURRENT_TIMESTAMP in UTC
+    const d = new Date(s.replace(' ', 'T') + 'Z');
     return isNaN(d.getTime()) ? new Date(s) : d;
   }
   return new Date();
