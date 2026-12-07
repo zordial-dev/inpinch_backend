@@ -5,13 +5,14 @@ const fs = require('fs');
 // Ensure PostgreSQL NUMERIC/DECIMAL types (OID 1700) parse as JS floats
 types.setTypeParser(1700, parseFloat);
 
-// Ensure PostgreSQL TIMESTAMP WITHOUT TIME ZONE (OID 1114) correctly parses as IST across all server environments (e.g. Render Linux UTC)
+// PostgreSQL runs in UTC (CURRENT_TIMESTAMP stores UTC in TIMESTAMP WITHOUT TIME ZONE columns).
+// Parse OID 1114 as UTC so Node (TZ=Asia/Kolkata) does not double-subtract 05:30.
 types.setTypeParser(1114, (stringValue) => {
   if (!stringValue) return null;
-  if (stringValue.includes('Z') || stringValue.includes('+')) {
+  if (stringValue.includes('Z') || /[+-]\d{2}:?\d{2}$/.test(stringValue)) {
     return new Date(stringValue);
   }
-  return new Date(stringValue.replace(' ', 'T') + '+05:30');
+  return new Date(stringValue.replace(' ', 'T') + 'Z');
 });
 
 let pgPool = null;
