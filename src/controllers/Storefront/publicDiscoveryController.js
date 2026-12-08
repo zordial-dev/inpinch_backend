@@ -1790,14 +1790,14 @@ async function getStoreProducts(req, res) {
     const searchTerm = (search || q || '').trim();
     const categoryFilter = (category || '').trim();
 
-    // Verify store exists and is ACTIVE
+    // Verify store exists and is ACTIVE (supports numeric vendor_id, public_id vnd@XXXX, or store_name)
     const storeRes = await query(
       `SELECT vendor_id, store_name, vendor_name, status, phone_number, whatsapp_number, society_id 
        FROM vendors 
-       WHERE (CAST(vendor_id AS TEXT) = ? OR LOWER(store_name) = LOWER(?)) 
+       WHERE (CAST(vendor_id AS TEXT) = ? OR public_id = ? OR LOWER(store_name) = LOWER(?)) 
          AND UPPER(status) = 'ACTIVE' 
        LIMIT 1`,
-      [String(storeIdParam), String(storeIdParam)]
+      [String(storeIdParam), String(storeIdParam), String(storeIdParam)]
     );
 
     if (!storeRes.rows || storeRes.rows.length === 0) {
@@ -1930,14 +1930,14 @@ async function getStoreServices(req, res) {
     const searchTerm = (search || q || '').trim();
     const categoryFilter = (category || '').trim();
 
-    // Verify store exists and is ACTIVE
+    // Verify store exists and is ACTIVE (supports numeric vendor_id, public_id vnd@XXXX, or store_name)
     const storeRes = await query(
       `SELECT vendor_id, store_name, vendor_name, status, phone_number, whatsapp_number, society_id 
        FROM vendors 
-       WHERE (CAST(vendor_id AS TEXT) = ? OR LOWER(store_name) = LOWER(?)) 
+       WHERE (CAST(vendor_id AS TEXT) = ? OR public_id = ? OR LOWER(store_name) = LOWER(?)) 
          AND UPPER(status) = 'ACTIVE' 
        LIMIT 1`,
-      [String(storeIdParam), String(storeIdParam)]
+      [String(storeIdParam), String(storeIdParam), String(storeIdParam)]
     );
 
     if (!storeRes.rows || storeRes.rows.length === 0) {
