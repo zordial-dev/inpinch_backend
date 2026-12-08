@@ -1207,6 +1207,15 @@ async function seedInitialData() {
           `, subParams).catch((err) => { console.warn('[Seed Subcat Error]:', err.message); });
         }
       }
+    } else if (Array.isArray(DISCOVERY_CATEGORIES)) {
+      // Idempotently insert any newly added categories without overwriting existing rows
+      for (const cat of DISCOVERY_CATEGORIES) {
+        await pgPool.query(`
+          INSERT INTO categories (name, slug, type, parent_id, icon_url, image_url, display_order, is_active)
+          VALUES ($1, $2, $3, NULL, $4, $5, $6, TRUE)
+          ON CONFLICT (slug) DO NOTHING;
+        `, [cat.name, cat.slug, cat.type || 'all', cat.icon_url || null, cat.image_url || null, cat.display_order || 0]).catch(() => {});
+      }
     }
   } catch (catSeedErr) {
     console.warn('[Seed Error Categories]:', catSeedErr.message);

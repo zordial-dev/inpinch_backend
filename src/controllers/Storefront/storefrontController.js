@@ -371,27 +371,25 @@ async function getVendorStorefront(req, res) {
  */
 async function getCategories(req, res) {
     try {
-        const vendorCatResult = await query(
-            `SELECT DISTINCT category FROM vendors WHERE UPPER(status) = 'ACTIVE' AND category IS NOT NULL AND category != ''`
+        const dbCatsRes = await query(
+            `SELECT category_id, name, slug, type, icon_url, image_url, display_order
+             FROM categories
+             WHERE parent_id IS NULL AND is_active = TRUE
+             ORDER BY display_order ASC, name ASC`
         ).catch(() => ({ rows: [] }));
 
-        const itemCatResult = await query(
-            `SELECT DISTINCT category FROM items WHERE in_stock = TRUE AND category IS NOT NULL AND category != ''`
-        ).catch(() => ({ rows: [] }));
-
-        const combinedNames = Array.from(new Set([
-            ...(vendorCatResult.rows || []).map(r => r.category),
-            ...(itemCatResult.rows || []).map(r => r.category)
-        ])).filter(Boolean);
-
-        const categoriesList = combinedNames.map((name, idx) => ({
-            id: idx + 1,
-            category_id: idx + 1,
-            name,
-            title: name,
-            category_name: name,
-            slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
-            icon: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=120',
+        const categoriesList = (dbCatsRes.rows || []).map((cat) => ({
+            id: Number(cat.category_id),
+            category_id: Number(cat.category_id),
+            name: cat.name,
+            title: cat.name,
+            category_name: cat.name,
+            slug: cat.slug,
+            type: cat.type || 'all',
+            icon: cat.icon_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=120',
+            icon_url: cat.icon_url || null,
+            image_url: cat.image_url || null,
+            display_order: cat.display_order || 0,
             active: true
         }));
 

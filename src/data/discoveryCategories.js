@@ -172,6 +172,249 @@ const DISCOVERY_CATEGORIES = [
       { name: 'Tour & Travel Agents', slug: 'tour-travel-agents' },
       { name: 'Packers & Movers', slug: 'packers-movers' }
     ]
+  },
+  {
+    name: 'Astrologers',
+    slug: 'astrologers',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 13,
+    subcategories: []
+  },
+  {
+    name: 'Caterers',
+    slug: 'caterers',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 14,
+    subcategories: []
+  },
+  {
+    name: 'Computer Training Institutes',
+    slug: 'computer-training-institutes',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 15,
+    subcategories: []
+  },
+  {
+    name: 'Courier Services',
+    slug: 'courier-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 16,
+    subcategories: []
+  },
+  {
+    name: 'Computer & Laptop Repair & Services',
+    slug: 'computer-laptop-repair-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 17,
+    subcategories: []
+  },
+  {
+    name: 'Car Repair & Services',
+    slug: 'car-repair-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 18,
+    subcategories: []
+  },
+  {
+    name: 'Event Organizer',
+    slug: 'event-organizer',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 19,
+    subcategories: []
+  },
+  {
+    name: 'Real Estate',
+    slug: 'real-estate',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 20,
+    subcategories: []
+  },
+  {
+    name: 'Fabricators',
+    slug: 'fabricators',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 21,
+    subcategories: []
+  },
+  {
+    name: 'Furniture Repair Services',
+    slug: 'furniture-repair-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 22,
+    subcategories: []
+  },
+  {
+    name: 'Hospitals',
+    slug: 'hospitals',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 23,
+    subcategories: []
+  },
+  {
+    name: 'Hobbies',
+    slug: 'hobbies',
+    type: 'all',
+    icon_url: null,
+    image_url: null,
+    display_order: 24,
+    subcategories: []
+  },
+  {
+    name: 'Interior Designers',
+    slug: 'interior-designers',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 25,
+    subcategories: []
+  },
+  {
+    name: 'Internet Website Designers',
+    slug: 'internet-website-designers',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 26,
+    subcategories: []
+  },
+  {
+    name: 'Jewellery Showrooms',
+    slug: 'jewellery-showrooms',
+    type: 'product',
+    icon_url: null,
+    image_url: null,
+    display_order: 27,
+    subcategories: []
+  },
+  {
+    name: 'Transporters',
+    slug: 'transporters',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 28,
+    subcategories: []
+  },
+  {
+    name: 'Photographers',
+    slug: 'photographers',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 29,
+    subcategories: []
+  },
+  {
+    name: 'Nursing Services',
+    slug: 'nursing-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 30,
+    subcategories: []
+  },
+  {
+    name: 'Printing & Publishing Services',
+    slug: 'printing-publishing-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 31,
+    subcategories: []
+  },
+  {
+    name: 'Placement Services',
+    slug: 'placement-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 32,
+    subcategories: []
+  },
+  {
+    name: 'Pest Control Services',
+    slug: 'pest-control-services',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 33,
+    subcategories: []
+  },
+  {
+    name: 'Painting Contractors',
+    slug: 'painting-contractors',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 34,
+    subcategories: []
+  },
+  {
+    name: 'Scrap Dealers',
+    slug: 'scrap-dealers',
+    type: 'all',
+    icon_url: null,
+    image_url: null,
+    display_order: 35,
+    subcategories: []
+  },
+  {
+    name: 'Scrap Buyers',
+    slug: 'scrap-buyers',
+    type: 'all',
+    icon_url: null,
+    image_url: null,
+    display_order: 36,
+    subcategories: []
+  },
+  {
+    name: 'Registration Consultants',
+    slug: 'registration-consultants',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 37,
+    subcategories: []
+  },
+  {
+    name: 'Security System',
+    slug: 'security-system',
+    type: 'all',
+    icon_url: null,
+    image_url: null,
+    display_order: 38,
+    subcategories: []
+  },
+  {
+    name: 'Vocational training',
+    slug: 'vocational-training',
+    type: 'service',
+    icon_url: null,
+    image_url: null,
+    display_order: 39,
+    subcategories: []
   }
 ];
 
