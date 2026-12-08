@@ -242,27 +242,32 @@ async function addItem(req, res) {
         const { vendorId } = req.params;
 
         // Verify if vendor is allowed to add catalog items (Product vs Service split)
-        const vendorCheck = await query(`SELECT vendor_type, can_add_items, category FROM vendors WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ?`, [vendorId, String(vendorId)]);
-        if (vendorCheck.rows && vendorCheck.rows.length > 0) {
-            const v = vendorCheck.rows[0];
-            if (v.can_add_items === false || v.vendor_type === 'service') {
-                return res.status(403).json({
-                    error: 'Item catalog is disabled for Service Providers. Service requests are managed via the Service Enquiries panel.',
-                    can_add_items: false,
-                    vendor_type: v.vendor_type
-                });
-            }
+        const vendorCheck = await query(
+            `SELECT vendor_id, vendor_type, can_add_items, category FROM vendors WHERE CAST(vendor_id AS TEXT) = ? OR public_id = ?`,
+            [String(vendorId), String(vendorId)]
+        );
+        if (!vendorCheck.rows || vendorCheck.rows.length === 0) {
+            return res.status(404).json({ success: false, error: `Merchant "${vendorId}" not found.` });
+        }
+        const v = vendorCheck.rows[0];
+        const actualVendorId = Number(v.vendor_id);
+        if (v.can_add_items === false || v.vendor_type === 'service') {
+            return res.status(403).json({
+                error: 'Item catalog is disabled for Service Providers. Service requests are managed via the Service Enquiries panel.',
+                can_add_items: false,
+                vendor_type: v.vendor_type
+            });
+        }
 
-            // Permanent Merchant Category Lock:
-            // Items must automatically use the merchant's registered category.
-            // Reject any attempt to submit a different category.
-            if (req.body?.category && v.category && String(req.body.category).trim().toLowerCase() !== String(v.category).trim().toLowerCase()) {
-                return res.status(400).json({
-                    success: false,
-                    error: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`,
-                    message: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`
-                });
-            }
+        // Permanent Merchant Category Lock:
+        // Items must automatically use the merchant's registered category.
+        // Reject any attempt to submit a different category.
+        if (req.body?.category && v.category && String(req.body.category).trim().toLowerCase() !== String(v.category).trim().toLowerCase()) {
+            return res.status(400).json({
+                success: false,
+                error: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`,
+                message: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`
+            });
         }
 
         const { item_name, description, price, stock, category, unit, is_available } = req.body || {};
@@ -323,11 +328,14 @@ async function addItem(req, res) {
 
         const merchantRegisteredCat = vendorCheck.rows?.[0]?.category;
         const finalItemCat = merchantRegisteredCat || category || 'General';
+        const finalStock = stock !== undefined && stock !== null && String(stock).trim() !== '' ? Math.max(0, Number(stock)) : 50;
+        const isAvailBool = avail === 1;
+        const inStockBool = isAvailBool && finalStock > 0;
 
         const result = await query(
-            `INSERT INTO items (vendor_id, item_name, description, price, stock, category, unit, is_available, image_url) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING item_id, image_url`,
-            [vendorId, item_name, description || '', price, stock || 50, finalItemCat, unit || 'piece', avail, normalizedImg]
+            `INSERT INTO items (vendor_id, item_name, description, price, stock, category, unit, is_available, in_stock, image_url) 
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING item_id, image_url`,
+            [actualVendorId, item_name, description || '', price, finalStock, finalItemCat, unit || 'piece', isAvailBool, inStockBool, normalizedImg]
         );
 
         const insertedId = result.rows && result.rows[0] ? result.rows[0].item_id : result.insertId;
