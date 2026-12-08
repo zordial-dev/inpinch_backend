@@ -60,6 +60,7 @@ const CATEGORY_ALIASES = {
     'dental care',
     'dental',
     'dentist',
+    'dentists',
     'dental clinic'
   ],
   'diagnostic-labs': [
@@ -79,6 +80,7 @@ const CATEGORY_ALIASES = {
     'repair-services',
     'repair services',
     'home services',
+    'home-services',
     'repairs',
     'home repairs',
     'home repair',
@@ -107,6 +109,7 @@ const CATEGORY_ALIASES = {
     'ac-repair',
     'ac repair',
     'ac service',
+    'ac-service',
     'ac cleaning',
     'ac servicing'
   ],
@@ -114,6 +117,9 @@ const CATEGORY_ALIASES = {
     'housekeeping & deep cleaning',
     'deep-cleaning',
     'housekeeping',
+    'house keeping services',
+    'housekeeping services',
+    'house-keeping-services',
     'deep cleaning',
     'cleaning',
     'home cleaning'
@@ -129,6 +135,7 @@ const CATEGORY_ALIASES = {
   'beauty-spa': [
     'beauty & personal care',
     'beauty-spa',
+    'beauty spa',
     'beauty, salon & spa',
     'beauty salon & spa',
     'beauty & salon',
@@ -156,7 +163,9 @@ const CATEGORY_ALIASES = {
     'massage',
     'spa & massage',
     'massage center',
-    'spa center'
+    'spa center',
+    'body massage centers',
+    'body-massage-centers'
   ],
   'bridal-makeup': [
     'bridal & makeup artists',
@@ -170,6 +179,7 @@ const CATEGORY_ALIASES = {
     'skincare & dermatology',
     'skincare',
     'dermatology',
+    'dermatologists',
     'skin care',
     'skin clinic'
   ],
@@ -388,6 +398,7 @@ const CATEGORY_ALIASES = {
     'chartered accountants (ca)',
     'chartered-accountants',
     'chartered accountant',
+    'chartered-accountant',
     'ca'
   ],
   'gst-income-tax': [
@@ -400,7 +411,8 @@ const CATEGORY_ALIASES = {
     'advocates & legal advisors',
     'advocates-legal',
     'advocate',
-    'lawyer'
+    'lawyer',
+    'lawyers'
   ],
   'business-registration': [
     'business registration & ip',
@@ -440,7 +452,9 @@ const CATEGORY_ALIASES = {
     'taxi & car rentals',
     'taxi-car-rental',
     'taxi',
-    'cab'
+    'cab',
+    'car hire',
+    'car-hire'
   ],
   'tour-travel-agents': [
     'tour & travel agents',
