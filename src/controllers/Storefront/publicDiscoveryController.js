@@ -1351,7 +1351,7 @@ async function getProductById(req, res) {
         i.image_url, i.in_stock, i.stock, i.unit, i.is_available, i.created_at,
         v.store_name, v.vendor_name, v.owner_name, v.phone_number, v.whatsapp_number,
         v.city AS merchant_city, v.area AS merchant_area, v.address AS merchant_address,
-        v.shop_image, v.opening_time, v.closing_time, v.status AS merchant_status,
+        v.shop_image, v.opening_time, v.closing_time, v.status AS merchant_status, v.vendor_type,
         v.society_id, soc.society_name, soc.city AS society_city
       FROM items i
       JOIN vendors v ON i.vendor_id = v.vendor_id
@@ -1450,7 +1450,7 @@ async function getServiceById(req, res) {
         srv.is_available, srv.category, srv.created_at, srv.updated_at,
         v.store_name, v.vendor_name, v.phone_number, v.whatsapp_number,
         v.city AS merchant_city, v.area AS merchant_area, v.address AS merchant_address,
-        v.shop_image, v.opening_time, v.closing_time, v.status AS merchant_status,
+        v.shop_image, v.opening_time, v.closing_time, v.status AS merchant_status, v.vendor_type,
         v.society_id, soc.society_name, soc.city AS society_city
       FROM services srv
       JOIN vendors v ON srv.vendor_id = v.vendor_id
@@ -1487,6 +1487,20 @@ async function getServiceById(req, res) {
 
     const waPhone = row.whatsapp_number || row.phone_number;
     const waUrl = buildWhatsAppUrl(waPhone, row.store_name, row.service_name, 'service');
+
+    // Non-blocking customer service view tracking (Service Merchants only, authenticated customers only)
+    const customerViewService = require('../../services/customerViewService');
+    await customerViewService.trackCustomerView({
+      req,
+      vendor: {
+        vendor_id: row.vendor_id,
+        vendor_type: row.vendor_type,
+        status: row.merchant_status
+      },
+      viewType: 'SERVICE_VIEW',
+      serviceId: row.service_id,
+      serviceName: row.service_name
+    }).catch(() => {});
 
     return res.status(200).json({
       success: true,
@@ -1735,6 +1749,14 @@ async function getMerchantById(req, res) {
     };
 
     const total_pages = Math.ceil(total_items / limitNum) || 1;
+
+    // Non-blocking customer store profile view tracking (Service Merchants only, authenticated customers only)
+    const customerViewService = require('../../services/customerViewService');
+    await customerViewService.trackCustomerView({
+      req,
+      vendor,
+      viewType: 'STORE_PROFILE'
+    }).catch(() => {});
 
     return res.status(200).json({
       success: true,

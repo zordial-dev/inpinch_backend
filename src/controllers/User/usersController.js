@@ -1439,6 +1439,68 @@ async function updateUserProfile(req, res) {
   }
 }
 
+async function getPrivacyConsent(req, res) {
+  try {
+    const userId = req.user?.user_id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+
+    const r = await query(
+      `SELECT user_id, COALESCE(contact_sharing_consent, FALSE) AS contact_sharing_consent, contact_sharing_consent_updated_at
+       FROM users WHERE user_id = ? LIMIT 1`,
+      [String(userId)]
+    );
+    if (!r.rows || r.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Customer not found' });
+    }
+    return res.status(200).json({
+      success: true,
+      data: {
+        user_id: r.rows[0].user_id,
+        contact_sharing_consent: Boolean(r.rows[0].contact_sharing_consent),
+        updated_at: r.rows[0].contact_sharing_consent_updated_at || null
+      }
+    });
+  } catch (err) {
+    console.error('Error fetching privacy consent:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch privacy consent.' });
+  }
+}
+
+async function updatePrivacyConsent(req, res) {
+  try {
+    const userId = req.user?.user_id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+
+    const rawConsent = req.body?.contact_sharing_consent;
+    if (typeof rawConsent !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'contact_sharing_consent (boolean) is required' });
+    }
+
+    const r = await query(
+      `UPDATE users
+       SET contact_sharing_consent = ?, contact_sharing_consent_updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = ?
+       RETURNING user_id, contact_sharing_consent, contact_sharing_consent_updated_at`,
+      [rawConsent, String(userId)]
+    );
+    if (!r.rows || r.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Customer not found' });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Privacy consent updated successfully.',
+      data: {
+        user_id: r.rows[0].user_id,
+        contact_sharing_consent: Boolean(r.rows[0].contact_sharing_consent),
+        updated_at: r.rows[0].contact_sharing_consent_updated_at
+      }
+    });
+  } catch (err) {
+    console.error('Error updating privacy consent:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update privacy consent.' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -1451,5 +1513,7 @@ module.exports = {
   getUserStatus,
   getUserStrikes,
   updateUserProfile,
-  deleteAccount
+  deleteAccount,
+  getPrivacyConsent,
+  updatePrivacyConsent
 };

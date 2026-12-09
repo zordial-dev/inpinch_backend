@@ -291,6 +291,9 @@ router.post([
 ], authenticateToken, subscriptionController.cancelSubscription.bind(subscriptionController));
 
 // ── Categories & Platform Config Direct Endpoints ──────────
+router.get('/api/users/privacy-consent', authenticateToken, requireUser, usersController.getPrivacyConsent);
+router.patch('/api/users/privacy-consent', authenticateToken, requireUser, usersController.updatePrivacyConsent);
+router.put('/api/users/privacy-consent', authenticateToken, requireUser, usersController.updatePrivacyConsent);
 router.get('/api/categories', storefrontController.getCategories);
 router.get('/api/vendors/categories', storefrontController.getCategories);
 router.get('/api/stores/categories', storefrontController.getCategories);

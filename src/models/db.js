@@ -852,7 +852,10 @@ async function setupTablesPg() {
     `ALTER TABLE plans ALTER COLUMN duration_days SET DEFAULT 30`,
     `ALTER TABLE plans ALTER COLUMN billing_cycle SET DEFAULT 'MONTHLY'`,
     `ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_products INT DEFAULT NULL`,
-    `ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_unlimited_products BOOLEAN DEFAULT FALSE`
+    `ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_unlimited_products BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE plans ADD COLUMN IF NOT EXISTS can_view_customer_leads BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_sharing_consent BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_sharing_consent_updated_at TIMESTAMP`
   ];
   await Promise.all(subscriptionColumns.map(colSql => pgPool.query(colSql).catch(() => { })));
 

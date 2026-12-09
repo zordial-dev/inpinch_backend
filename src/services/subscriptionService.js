@@ -45,7 +45,8 @@ class SubscriptionService {
     const res = await query(
       `SELECT plan_id, plan_code, name, description, price, duration_days, billing_cycle,
               COALESCE(billing_interval, billing_cycle) as billing_interval,
-              max_products, is_unlimited_products, features, is_active, sort_order
+              max_products, is_unlimited_products, can_view_customer_leads,
+              features, is_active, sort_order
        FROM plans 
        WHERE is_active = TRUE 
        ORDER BY sort_order ASC, price ASC, plan_id ASC`
@@ -91,6 +92,7 @@ class SubscriptionService {
         billing_interval: String(p.billing_interval || p.billing_cycle || 'MONTHLY').toUpperCase(),
         max_products: maxProducts,
         is_unlimited_products: isUnlimited,
+        can_view_customer_leads: Boolean(p.can_view_customer_leads),
         product_limit_label: isUnlimited
           ? 'Unlimited products'
           : (maxProducts !== null ? `Up to ${maxProducts} products` : 'Configured per plan')
@@ -1628,6 +1630,160 @@ class SubscriptionService {
       upgrade_plan: allowance.upgrade_plan
     };
     throw err;
+  }
+
+  /**
+   * 9c. SERVICE MERCHANT CUSTOMER PROFILE VIEWS / LEADS ELIGIBILITY
+   * Verifies merchant is an ACTIVE Service Merchant with an active, non-expired subscription
+   * whose plan explicitly grants `can_view_customer_leads = TRUE`.
+   */
+  async getServiceLeadEligibility(vendorId) {
+    const vId = Number(vendorId);
+    if (!vId || isNaN(vId)) {
+      return {
+        vendor_id: null,
+        eligible: false,
+        reason: 'MERCHANT_NOT_FOUND',
+        message: 'Valid vendor_id is required.',
+        upgrade_required: false
+      };
+    }
+
+    const vRes = await query(
+      `SELECT vendor_id, vendor_type, status, store_name FROM vendors WHERE vendor_id = ? LIMIT 1`,
+      [vId]
+    );
+    if (!vRes.rows || vRes.rows.length === 0) {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: 'MERCHANT_NOT_FOUND',
+        message: `Merchant #${vId} not found.`,
+        upgrade_required: false
+      };
+    }
+
+    const vendor = vRes.rows[0];
+    if (String(vendor.status || '').toUpperCase() !== 'ACTIVE') {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: 'MERCHANT_INACTIVE',
+        message: 'Merchant account is not active.',
+        upgrade_required: false
+      };
+    }
+
+    if (String(vendor.vendor_type || '').toLowerCase() !== 'service') {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: 'PRODUCT_MERCHANT_NOT_ELIGIBLE',
+        message: 'Customer Profile Views / Service Leads is only available for Service Merchants.',
+        upgrade_required: false
+      };
+    }
+
+    const subRes = await query(
+      `SELECT s.subscription_id, s.plan_id, s.plan_name, s.status,
+              TO_CHAR(s.end_date, 'YYYY-MM-DD') as end_date,
+              p.plan_code, p.name as plan_table_name, p.price as plan_price,
+              p.can_view_customer_leads
+       FROM subscriptions s
+       LEFT JOIN plans p ON s.plan_id = p.plan_id
+       WHERE s.vendor_id = ?
+       ORDER BY CASE WHEN UPPER(s.status) = 'ACTIVE' THEN 1 ELSE 2 END, s.end_date DESC, s.subscription_id DESC
+       LIMIT 1`,
+      [vId]
+    );
+
+    const eligiblePlansRes = await query(
+      `SELECT plan_id, plan_code, name, price, duration_days,
+              COALESCE(billing_interval, billing_cycle, 'MONTHLY') as billing_interval,
+              can_view_customer_leads
+       FROM plans
+       WHERE is_active = TRUE AND can_view_customer_leads = TRUE
+       ORDER BY price ASC, plan_id ASC`
+    ).catch(() => ({ rows: [] }));
+
+    const eligiblePlans = (eligiblePlansRes.rows || []).map((p) => ({
+      plan_id: Number(p.plan_id),
+      plan_code: p.plan_code,
+      name: p.name,
+      price: Number(p.price),
+      duration_days: Number(p.duration_days),
+      billing_interval: String(p.billing_interval || 'MONTHLY').toUpperCase(),
+      can_view_customer_leads: true
+    }));
+
+    const sub = subRes.rows?.[0] || null;
+    if (!sub) {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: 'SUBSCRIPTION_REQUIRED',
+        message: 'An active eligible subscription is required to view customer leads and contact details.',
+        has_active_subscription: false,
+        can_view_customer_leads: false,
+        upgrade_required: true,
+        eligible_plans: eligiblePlans
+      };
+    }
+
+    const subStatus = String(sub.status || 'NONE').toUpperCase();
+    const daysLeft = this.calculateDaysLeft(sub.end_date);
+    const isExpired = daysLeft < 0 || subStatus === 'EXPIRED';
+    const isActive = subStatus === 'ACTIVE' && !isExpired;
+
+    if (!isActive) {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: isExpired ? 'SUBSCRIPTION_EXPIRED' : 'SUBSCRIPTION_REQUIRED',
+        message: isExpired
+          ? 'Your subscription has expired. Renew an eligible plan to access customer leads.'
+          : 'An active eligible subscription is required to access customer leads.',
+        has_active_subscription: false,
+        subscription_status: isExpired ? 'EXPIRED' : subStatus,
+        plan_id: sub.plan_id ? Number(sub.plan_id) : null,
+        plan_name: sub.plan_table_name || sub.plan_name || null,
+        can_view_customer_leads: false,
+        upgrade_required: true,
+        eligible_plans: eligiblePlans
+      };
+    }
+
+    if (!Boolean(sub.can_view_customer_leads)) {
+      return {
+        vendor_id: vId,
+        eligible: false,
+        reason: 'PLAN_NOT_ELIGIBLE',
+        message: `Your current plan (${sub.plan_table_name || sub.plan_name || 'Current'}) does not include Customer Profile Views. Upgrade to an eligible plan.`,
+        has_active_subscription: true,
+        subscription_status: 'ACTIVE',
+        plan_id: sub.plan_id ? Number(sub.plan_id) : null,
+        plan_code: sub.plan_code || null,
+        plan_name: sub.plan_table_name || sub.plan_name || null,
+        can_view_customer_leads: false,
+        upgrade_required: true,
+        eligible_plans: eligiblePlans
+      };
+    }
+
+    return {
+      vendor_id: vId,
+      eligible: true,
+      reason: 'OK',
+      message: 'Service Merchant is eligible for Customer Profile Views.',
+      has_active_subscription: true,
+      subscription_status: 'ACTIVE',
+      plan_id: sub.plan_id ? Number(sub.plan_id) : null,
+      plan_code: sub.plan_code || null,
+      plan_name: sub.plan_table_name || sub.plan_name || null,
+      can_view_customer_leads: true,
+      upgrade_required: false,
+      eligible_plans: eligiblePlans
+    };
   }
 
   /**
