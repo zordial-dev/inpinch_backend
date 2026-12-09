@@ -502,6 +502,55 @@ class NotificationService {
       return { success: false, error: err.message };
     }
   }
+
+  /**
+   * Persists and emits a notification when an eligible Service Merchant receives a customer profile/service view.
+   */
+  async notifyServiceMerchantCustomerView({ vendor_id, view_id, user_id, service_id = null, service_name = null, view_type = 'STORE_PROFILE', viewed_at = null, consent_granted = false }) {
+    try {
+      const vId = Number(vendor_id);
+      const notifId = `cv_${view_id}`;
+      const title = 'New Customer Interested';
+      const message = view_type === 'SERVICE_VIEW' && service_name
+        ? `A customer viewed your service (${service_name}). View their lead details in your dashboard.`
+        : 'A customer viewed your service. View their lead details in your dashboard.';
+
+      await query(
+        `INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at)
+         VALUES (?, ?, ?, ?, 'CUSTOMER_VIEW', FALSE, CURRENT_TIMESTAMP)
+         ON CONFLICT (id) DO NOTHING`,
+        [notifId, `vendor_${vId}`, title, message]
+      );
+
+      try {
+        const { getIO } = require('../socket');
+        const io = getIO();
+        if (io) {
+          const socketPayload = {
+            notification_id: notifId,
+            view_id: Number(view_id),
+            vendor_id: vId,
+            customer_id: consent_granted ? String(user_id) : null,
+            service_id: service_id ? Number(service_id) : null,
+            service_name: service_name || null,
+            view_type,
+            viewed_at: viewed_at || new Date().toISOString(),
+            title,
+            message
+          };
+          io.to(`vendor_${vId}`).emit('NEW_CUSTOMER_VIEW', socketPayload);
+          io.to(String(vId)).emit('NEW_CUSTOMER_VIEW', socketPayload);
+        }
+      } catch (wsErr) {
+        console.warn('[NotificationService] Socket emit skipped for customer view:', wsErr.message);
+      }
+
+      return { success: true, notification_id: notifId };
+    } catch (err) {
+      console.error('[NotificationService] Error notifying vendor of customer view:', err.message);
+      return { success: false, error: err.message };
+    }
+  }
 }
 
 module.exports = new NotificationService();

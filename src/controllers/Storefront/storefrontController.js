@@ -188,6 +188,14 @@ async function getVendorStorefront(req, res) {
         vendor.account_number = maskAccountNumber(vendor.account_number);
         vendor.bank_account_number = maskAccountNumber(vendor.bank_account_number || vendor.account_number);
 
+        // Non-blocking customer store profile view tracking (Service Merchants only, authenticated customers only)
+        const customerViewService = require('../../services/customerViewService');
+        await customerViewService.trackCustomerView({
+            req,
+            vendor,
+            viewType: 'STORE_PROFILE'
+        }).catch(() => {});
+
         // Check active subscription for order eligibility (merchants can list items without active subscription, but cannot receive orders)
         const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
         const subCheck = await query(

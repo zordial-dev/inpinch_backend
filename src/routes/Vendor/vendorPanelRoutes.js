@@ -280,6 +280,16 @@ router.delete('/fcm-token', authenticateToken, requireVendor, vendorPanelControl
 router.delete('/:vendorId/fcm-token', authenticateToken, requireVendorOwner, vendorPanelController.deleteFcmToken);
 
 const supportController = require('../../controllers/Support/supportController');
+const customerViewController = require('../../controllers/Vendor/customerViewController');
+
+// Service Merchant Customer Profile Views, Leads & Notifications
+router.get(['/:vendorId/customer-views/eligibility', '/:vendorId/leads/eligibility'], authenticateToken, requireVendorOwner, customerViewController.getLeadEligibility);
+router.get(['/:vendorId/customer-views/summary', '/:vendorId/leads/summary'], authenticateToken, requireVendorOwner, customerViewController.getCustomerViewSummary);
+router.get(['/:vendorId/customer-views', '/:vendorId/leads'], authenticateToken, requireVendorOwner, customerViewController.listCustomerViews);
+router.get(['/:vendorId/customer-views/:viewId', '/:vendorId/leads/:viewId'], authenticateToken, requireVendorOwner, customerViewController.getCustomerViewById);
+router.get('/:vendorId/notifications', authenticateToken, requireVendorOwner, customerViewController.listNotifications);
+router.patch('/:vendorId/notifications/:notificationId/read', authenticateToken, requireVendorOwner, customerViewController.markNotificationRead);
+router.post('/:vendorId/notifications/:notificationId/read', authenticateToken, requireVendorOwner, customerViewController.markNotificationRead);
 
 // Vendor Support Desk Tickets (vendor-portal)
 router.post('/tickets', authenticateToken, requireVendor, supportController.createVendorTicket);

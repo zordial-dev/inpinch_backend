@@ -33,6 +33,8 @@ router.post('/verify', subscriptionController.verifyPayment.bind(subscriptionCon
 router.get('/upgrade-quote', authenticateToken, requireVendorOwner, subscriptionController.getUpgradeQuote.bind(subscriptionController));
 router.post('/upgrade', authenticateToken, requireVendorOwner, subscriptionController.upgrade.bind(subscriptionController));
 router.get('/current', authenticateToken, requireVendorOwner, subscriptionController.getVendorSubscriptionStatus.bind(subscriptionController));
+router.get('/product-allowance', authenticateToken, requireVendorOwner, subscriptionController.getProductAllowance.bind(subscriptionController));
+router.get('/:vendorId/product-allowance', authenticateToken, requireVendorOwner, subscriptionController.getProductAllowance.bind(subscriptionController));
 
 // GET /api/subscriptions/status/:vendorId - Check vendor subscription status, days left & popup flag
 router.get('/status', authenticateToken, requireVendorOwner, subscriptionController.getVendorSubscriptionStatus.bind(subscriptionController));
