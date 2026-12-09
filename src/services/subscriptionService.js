@@ -44,7 +44,8 @@ class SubscriptionService {
   async getPlans(vendorId = null) {
     const res = await query(
       `SELECT plan_id, plan_code, name, description, price, duration_days, billing_cycle,
-              COALESCE(billing_interval, billing_cycle) as billing_interval, features, is_active, sort_order
+              COALESCE(billing_interval, billing_cycle) as billing_interval,
+              max_products, is_unlimited_products, features, is_active, sort_order
        FROM plans 
        WHERE is_active = TRUE 
        ORDER BY sort_order ASC, price ASC, plan_id ASC`
@@ -53,14 +54,17 @@ class SubscriptionService {
     let rows = (res.rows && res.rows.length > 0) ? res.rows : [{
       plan_id: 1,
       plan_code: 'MONTHLY_TEST_2',
-      name: 'Monthly Merchant Plan',
-      description: '1 Month InPinch Storefront Visibility & Resident Ordering',
+      name: 'Growth',
+      description: '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)',
       price: 499.00,
       duration_days: 30,
       billing_cycle: 'MONTHLY',
       billing_interval: 'MONTHLY',
+      max_products: null,
+      is_unlimited_products: true,
       features: [
         'Storefront visible on InPinch user portal',
+        'Unlimited products (more than 20 products)',
         'Customers can view and buy products from your store',
         'Vendor panel dashboard & catalog management',
         'Real-time resident order notifications',
@@ -71,6 +75,8 @@ class SubscriptionService {
 
     return rows.map(p => {
       const basePlanPrice = Number(p.original_price !== undefined && p.original_price !== null ? p.original_price : p.price);
+      const isUnlimited = Boolean(p.is_unlimited_products);
+      const maxProducts = p.max_products !== null && p.max_products !== undefined ? Number(p.max_products) : null;
 
       return {
         ...p,
@@ -82,7 +88,12 @@ class SubscriptionService {
         auto_applied_coupon: null,
         campaign: null,
         duration_days: Number(p.duration_days),
-        billing_interval: String(p.billing_interval || p.billing_cycle || 'MONTHLY').toUpperCase()
+        billing_interval: String(p.billing_interval || p.billing_cycle || 'MONTHLY').toUpperCase(),
+        max_products: maxProducts,
+        is_unlimited_products: isUnlimited,
+        product_limit_label: isUnlimited
+          ? 'Unlimited products'
+          : (maxProducts !== null ? `Up to ${maxProducts} products` : 'Configured per plan')
       };
     });
   }
@@ -1311,7 +1322,8 @@ class SubscriptionService {
               s.cashfree_order_id, s.cashfree_payment_id,
               COALESCE(s.billing_interval, p.billing_interval, 'MONTHLY') as billing_interval,
               s.status, s.reminders_sent, s.created_at,
-              p.duration_days, p.price as plan_price
+              p.plan_code, p.duration_days, p.price as plan_price,
+              p.max_products, p.is_unlimited_products
        FROM subscriptions s
        LEFT JOIN plans p ON s.plan_id = p.plan_id
        WHERE s.vendor_id = ?
@@ -1393,6 +1405,8 @@ class SubscriptionService {
       actionText = `Renew for ₹${priceLabel}/mo`;
     }
 
+    const allowance = await this.getProductAllowance(vId).catch(() => null);
+
     return {
       vendor_id: vId,
       store_name: vendor.store_name,
@@ -1404,8 +1418,12 @@ class SubscriptionService {
       can_receive_enquiries: canReceiveOrders,
       subscription_id: Number(subscription.subscription_id),
       plan_id: subscription.plan_id ? Number(subscription.plan_id) : null,
+      plan_code: subscription.plan_code || null,
       plan_name: subscription.plan_name || 'Monthly Merchant Plan',
       billing_interval: String(subscription.billing_interval || 'MONTHLY').toUpperCase(),
+      max_products: subscription.max_products !== null && subscription.max_products !== undefined ? Number(subscription.max_products) : null,
+      is_unlimited_products: Boolean(subscription.is_unlimited_products),
+      product_allowance: allowance,
       status: isExpired ? 'EXPIRED' : (isSubActive ? 'ACTIVE' : subscription.status),
       start_date: subscription.start_date,
       end_date: subscription.end_date,
@@ -1426,6 +1444,190 @@ class SubscriptionService {
       popup_message: popupMessage,
       action_text: actionText
     };
+  }
+
+  /**
+   * 9b. PRODUCT ALLOWANCE & ENTITLEMENT CHECK
+   * Computes current product count, plan limit, remaining allowance, and upgrade option.
+   * When txQuery is provided inside a transaction, locks the vendor row FOR UPDATE to prevent concurrent bypass.
+   */
+  async getProductAllowance(vendorId, txQuery = null) {
+    const exec = txQuery || query;
+    const vId = Number(vendorId);
+    if (!vId || isNaN(vId)) {
+      throw new Error('Valid vendor_id is required');
+    }
+
+    if (txQuery) {
+      await exec(`SELECT vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE`, [vId]);
+    }
+
+    const subRes = await exec(
+      `SELECT s.subscription_id, s.plan_id, s.plan_name, s.status,
+              TO_CHAR(s.end_date, 'YYYY-MM-DD') as end_date,
+              s.original_price,
+              p.plan_code, p.name as plan_table_name, p.price as plan_price,
+              p.max_products, p.is_unlimited_products, p.duration_days,
+              COALESCE(p.billing_interval, p.billing_cycle, s.billing_interval, 'MONTHLY') as billing_interval
+       FROM subscriptions s
+       LEFT JOIN plans p ON s.plan_id = p.plan_id
+       WHERE s.vendor_id = ?
+       ORDER BY CASE WHEN UPPER(s.status) = 'ACTIVE' THEN 1 ELSE 2 END, s.end_date DESC, s.subscription_id DESC LIMIT 1`,
+      [vId]
+    );
+
+    const countRes = await exec(`SELECT COUNT(*) AS total FROM items WHERE vendor_id = ?`, [vId]);
+    const currentProducts = parseInt(countRes.rows?.[0]?.total || 0, 10);
+
+    const subscription = (subRes.rows && subRes.rows[0]) || null;
+    if (!subscription) {
+      return {
+        vendor_id: vId,
+        allowed: false,
+        reason: 'NO_ACTIVE_SUBSCRIPTION',
+        has_active_subscription: false,
+        subscription_status: 'NONE',
+        plan_id: null,
+        plan_code: null,
+        plan_name: null,
+        plan_price: null,
+        max_products: 0,
+        is_unlimited_products: false,
+        current_products: currentProducts,
+        remaining_products: 0,
+        upgrade_required: false,
+        upgrade_plan: null
+      };
+    }
+
+    const subStatus = String(subscription.status || 'NONE').toUpperCase();
+    const daysLeft = this.calculateDaysLeft(subscription.end_date);
+    const isExpired = daysLeft < 0 || subStatus === 'EXPIRED';
+    const isActive = subStatus === 'ACTIVE' && !isExpired;
+
+    const isUnlimited = Boolean(subscription.is_unlimited_products);
+    const maxProducts = subscription.max_products !== null && subscription.max_products !== undefined
+      ? Number(subscription.max_products)
+      : null;
+
+    if (!isActive) {
+      return {
+        vendor_id: vId,
+        allowed: false,
+        reason: isExpired ? 'SUBSCRIPTION_EXPIRED' : 'NO_ACTIVE_SUBSCRIPTION',
+        has_active_subscription: false,
+        subscription_status: isExpired ? 'EXPIRED' : subStatus,
+        plan_id: subscription.plan_id ? Number(subscription.plan_id) : null,
+        plan_code: subscription.plan_code || null,
+        plan_name: subscription.plan_table_name || subscription.plan_name || null,
+        plan_price: Number(subscription.plan_price || subscription.original_price || 0),
+        max_products: maxProducts,
+        is_unlimited_products: isUnlimited,
+        current_products: currentProducts,
+        remaining_products: 0,
+        upgrade_required: false,
+        upgrade_plan: null
+      };
+    }
+
+    // Do not assume unlimited unless explicitly configured on the plan
+    const effectiveLimit = isUnlimited ? null : (maxProducts !== null ? maxProducts : 20);
+    const remainingProducts = effectiveLimit === null ? null : Math.max(0, effectiveLimit - currentProducts);
+    const allowed = effectiveLimit === null ? true : currentProducts < effectiveLimit;
+
+    let upgradePlan = null;
+    if (!allowed) {
+      const currentPrice = Number(subscription.plan_price || subscription.original_price || 0);
+      const upgRes = await exec(
+        `SELECT plan_id, plan_code, name, description, price, duration_days,
+                COALESCE(billing_interval, billing_cycle, 'MONTHLY') as billing_interval,
+                max_products, is_unlimited_products
+         FROM plans
+         WHERE is_active = TRUE
+           AND (is_unlimited_products = TRUE OR max_products > ? OR price > ?)
+         ORDER BY price ASC, plan_id ASC
+         LIMIT 1`,
+        [effectiveLimit || 20, currentPrice]
+      );
+      if (upgRes.rows && upgRes.rows[0]) {
+        const up = upgRes.rows[0];
+        upgradePlan = {
+          plan_id: Number(up.plan_id),
+          plan_code: up.plan_code,
+          name: up.name,
+          description: up.description,
+          price: Number(up.price),
+          duration_days: Number(up.duration_days),
+          billing_interval: String(up.billing_interval || 'MONTHLY').toUpperCase(),
+          max_products: up.max_products !== null && up.max_products !== undefined ? Number(up.max_products) : null,
+          is_unlimited_products: Boolean(up.is_unlimited_products)
+        };
+      }
+    }
+
+    return {
+      vendor_id: vId,
+      allowed,
+      reason: allowed ? 'OK' : 'PRODUCT_LIMIT_REACHED',
+      has_active_subscription: true,
+      subscription_status: 'ACTIVE',
+      plan_id: subscription.plan_id ? Number(subscription.plan_id) : null,
+      plan_code: subscription.plan_code || null,
+      plan_name: subscription.plan_table_name || subscription.plan_name || null,
+      plan_price: Number(subscription.plan_price || subscription.original_price || 0),
+      max_products: effectiveLimit,
+      is_unlimited_products: isUnlimited,
+      current_products: currentProducts,
+      remaining_products: remainingProducts,
+      upgrade_required: !allowed,
+      upgrade_plan: upgradePlan
+    };
+  }
+
+  /**
+   * Enforces product limit inside a DB transaction; throws structured 403 error if blocked.
+   */
+  async assertCanAddProduct(vendorId, txQuery) {
+    const allowance = await this.getProductAllowance(vendorId, txQuery);
+    if (allowance.allowed) {
+      return allowance;
+    }
+
+    const err = new Error();
+    err.statusCode = 403;
+
+    if (allowance.reason === 'SUBSCRIPTION_EXPIRED' || allowance.reason === 'NO_ACTIVE_SUBSCRIPTION') {
+      const activePlans = await this.getPlans().catch(() => []);
+      const msg = allowance.reason === 'SUBSCRIPTION_EXPIRED'
+        ? 'Your subscription has expired. Please renew your Basic (₹399/month) or Growth (₹499/month) plan to add products.'
+        : 'An active subscription is required to add products. Please subscribe to Basic (₹399/month) or Growth (₹499/month).';
+      err.message = msg;
+      err.payload = {
+        success: false,
+        code: allowance.reason,
+        error: msg,
+        message: msg,
+        subscription_required: true,
+        product_allowance: allowance,
+        available_plans: activePlans
+      };
+      throw err;
+    }
+
+    const upgradePrice = allowance.upgrade_plan?.price || 499;
+    const upgradeName = allowance.upgrade_plan?.name || 'Growth';
+    const msg = `Product limit reached for your ${allowance.plan_name || 'Basic'} plan (${allowance.current_products}/${allowance.max_products} products). Upgrade to the ${upgradeName} plan (₹${upgradePrice}/month) to add more than ${allowance.max_products} products.`;
+    err.message = msg;
+    err.payload = {
+      success: false,
+      code: 'PRODUCT_LIMIT_REACHED',
+      error: msg,
+      message: msg,
+      upgrade_required: true,
+      product_allowance: allowance,
+      upgrade_plan: allowance.upgrade_plan
+    };
+    throw err;
   }
 
   /**

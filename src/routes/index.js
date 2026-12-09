@@ -265,6 +265,15 @@ router.get([
   '/api/subscriptions/:vendorId/current'
 ], authenticateToken, requireVendorOwner, subscriptionController.getVendorSubscriptionStatus.bind(subscriptionController));
 
+router.get([
+  '/api/subscriptions/product-allowance',
+  '/api/subscriptions/:vendorId/product-allowance',
+  '/api/vendorPanel/:vendorId/product-allowance',
+  '/api/merchantPanel/:vendorId/product-allowance',
+  '/api/vendors/:vendorId/product-allowance',
+  '/api/merchants/:vendorId/product-allowance'
+], authenticateToken, requireVendorOwner, subscriptionController.getProductAllowance.bind(subscriptionController));
+
 // ── Subscription Deletion & Cancellation Direct Aliases ─────
 router.delete([
   '/api/subscriptions/:subscriptionId',

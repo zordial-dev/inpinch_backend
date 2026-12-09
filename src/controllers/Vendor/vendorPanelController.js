@@ -1,5 +1,6 @@
 const vendorService = require('../../services/vendorService');
-const { query } = require('../../models/db');
+const { query, withTransaction } = require('../../models/db');
+const subscriptionService = require('../../services/subscriptionService');
 const { normalizeImageUrl, resolveImageUrl, DEFAULT_PRODUCT_SERVICE_IMAGE } = require('../../utils/imageUtils');
 const { recordVendorFieldChanges } = require('../../services/vendorDiffService');
 const {
@@ -332,11 +333,18 @@ async function addItem(req, res) {
         const isAvailBool = avail === 1;
         const inStockBool = isAvailBool && finalStock > 0;
 
-        const result = await query(
-            `INSERT INTO items (vendor_id, item_name, description, price, stock, category, unit, is_available, in_stock, image_url) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING item_id, image_url`,
-            [actualVendorId, item_name, description || '', price, finalStock, finalItemCat, unit || 'piece', isAvailBool, inStockBool, normalizedImg]
-        );
+        const { result, updatedAllowance } = await withTransaction(async (txQuery) => {
+            await subscriptionService.assertCanAddProduct(actualVendorId, txQuery);
+
+            const insertRes = await txQuery(
+                `INSERT INTO items (vendor_id, item_name, description, price, stock, category, unit, is_available, in_stock, image_url) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING item_id, image_url`,
+                [actualVendorId, item_name, description || '', price, finalStock, finalItemCat, unit || 'piece', isAvailBool, inStockBool, normalizedImg]
+            );
+
+            const allowanceAfter = await subscriptionService.getProductAllowance(actualVendorId, txQuery).catch(() => null);
+            return { result: insertRes, updatedAllowance: allowanceAfter };
+        });
 
         const insertedId = result.rows && result.rows[0] ? result.rows[0].item_id : result.insertId;
         const savedImg = result.rows && result.rows[0] ? result.rows[0].image_url : normalizedImg;
@@ -345,9 +353,13 @@ async function addItem(req, res) {
             success: true,
             message: 'Item added successfully',
             item_id: insertedId,
-            image_url: savedImg
+            image_url: savedImg,
+            ...(updatedAllowance ? { product_allowance: updatedAllowance } : {})
         });
     } catch (err) {
+        if (err && err.statusCode === 403 && err.payload) {
+            return res.status(403).json(err.payload);
+        }
         console.error('Error adding item:', err);
         res.status(500).json({ error: 'Failed to add item', details: err.message });
     }

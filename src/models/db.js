@@ -850,7 +850,9 @@ async function setupTablesPg() {
     `ALTER TABLE subscriptions ALTER COLUMN billing_interval SET DEFAULT 'MONTHLY'`,
     `ALTER TABLE plans ALTER COLUMN price SET DEFAULT 499.00`,
     `ALTER TABLE plans ALTER COLUMN duration_days SET DEFAULT 30`,
-    `ALTER TABLE plans ALTER COLUMN billing_cycle SET DEFAULT 'MONTHLY'`
+    `ALTER TABLE plans ALTER COLUMN billing_cycle SET DEFAULT 'MONTHLY'`,
+    `ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_products INT DEFAULT NULL`,
+    `ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_unlimited_products BOOLEAN DEFAULT FALSE`
   ];
   await Promise.all(subscriptionColumns.map(colSql => pgPool.query(colSql).catch(() => { })));
 
@@ -1104,12 +1106,17 @@ async function seedInitialData() {
     )
   `).catch(() => { });
 
-  // Idempotently seed single active ₹499/month merchant plan and keep legacy ANNUAL_5999 disabled
+  // Idempotently seed Basic (₹399/mo, 20 products) and Growth (₹499/mo, unlimited products) plans and keep legacy ANNUAL_5999 disabled
   await pgPool.query(`
-    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, features, is_active, sort_order)
-    SELECT 'MONTHLY_TEST_2', 'Monthly Merchant Plan', '1 Month InPinch Storefront Visibility & Resident Ordering', 499.00, 30, 'MONTHLY', 'MONTHLY', '["Storefront visible on InPinch user portal", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 1
+    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, max_products, is_unlimited_products, features, is_active, sort_order)
+    SELECT 'BASIC_399', 'Basic', '1 Month Basic Merchant Plan (Maximum 20 products)', 399.00, 30, 'MONTHLY', 'MONTHLY', 20, FALSE, '["Storefront visible on InPinch user portal", "Maximum 20 products in catalog", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications"]'::jsonb, TRUE, 1
+    WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'BASIC_399');
+
+    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, max_products, is_unlimited_products, features, is_active, sort_order)
+    SELECT 'MONTHLY_TEST_2', 'Growth', '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)', 499.00, 30, 'MONTHLY', 'MONTHLY', NULL, TRUE, '["Storefront visible on InPinch user portal", "Unlimited products (more than 20 products)", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 2
     WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'MONTHLY_TEST_2');
-    UPDATE plans SET price = 499.00, name = 'Monthly Merchant Plan', description = '1 Month InPinch Storefront Visibility & Resident Ordering', billing_cycle = 'MONTHLY', billing_interval = 'MONTHLY', is_active = TRUE WHERE plan_code = 'MONTHLY_TEST_2' AND price <= 2.00;
+
+    UPDATE plans SET price = 499.00, name = 'Growth', description = '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)', billing_cycle = 'MONTHLY', billing_interval = 'MONTHLY', max_products = NULL, is_unlimited_products = TRUE, is_active = TRUE, sort_order = 2 WHERE plan_code = 'MONTHLY_TEST_2' AND price <= 2.00;
     UPDATE plans SET is_active = FALSE, billing_interval = 'YEARLY' WHERE plan_code = 'ANNUAL_5999';
   `).catch(() => {});
 

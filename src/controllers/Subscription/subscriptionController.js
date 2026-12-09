@@ -299,6 +299,38 @@ class SubscriptionController {
   }
 
   /**
+   * GET /api/subscriptions/:vendorId/product-allowance (and /api/vendorPanel/:vendorId/product-allowance)
+   */
+  async getProductAllowance(req, res) {
+    try {
+      const rawVendorId = req.params.vendorId || req.query.vendor_id || req.query.vendorId || req.user?.vendor_id || req.user?.id;
+      if (!rawVendorId) {
+        return res.status(400).json({ success: false, error: 'vendor_id is required' });
+      }
+
+      let numericVendorId = Number(rawVendorId);
+      if (!numericVendorId || isNaN(numericVendorId)) {
+        const { query } = require('../../models/db');
+        const vRes = await query(`SELECT vendor_id FROM vendors WHERE public_id = ? LIMIT 1`, [String(rawVendorId)]);
+        numericVendorId = vRes.rows?.[0]?.vendor_id ? Number(vRes.rows[0].vendor_id) : null;
+      }
+      if (!numericVendorId) {
+        return res.status(404).json({ success: false, error: `Merchant "${rawVendorId}" not found.` });
+      }
+
+      const allowance = await subscriptionService.getProductAllowance(numericVendorId);
+      return res.status(200).json({
+        success: true,
+        data: allowance,
+        ...allowance
+      });
+    } catch (err) {
+      console.error('Error fetching product allowance:', err);
+      return res.status(500).json({ success: false, error: err.message || 'Failed to fetch product allowance' });
+    }
+  }
+
+  /**
    * POST /api/subscriptions/coupons/generate (Super Admin)
    */
   async generateCoupon(req, res) {
