@@ -1116,8 +1116,8 @@ async function seedInitialData() {
     SELECT 'BASIC_399', 'Basic', '1 Month Basic Merchant Plan (Maximum 20 products)', 399.00, 30, 'MONTHLY', 'MONTHLY', 20, FALSE, '["Storefront visible on InPinch user portal", "Maximum 20 products in catalog", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications"]'::jsonb, TRUE, 1
     WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'BASIC_399');
 
-    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, max_products, is_unlimited_products, features, is_active, sort_order)
-    SELECT 'MONTHLY_TEST_2', 'Growth', '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)', 499.00, 30, 'MONTHLY', 'MONTHLY', NULL, TRUE, '["Storefront visible on InPinch user portal", "Unlimited products (more than 20 products)", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 2
+    INSERT INTO plans (plan_code, name, description, price, duration_days, billing_cycle, billing_interval, max_products, is_unlimited_products, can_view_customer_leads, features, is_active, sort_order)
+    SELECT 'MONTHLY_TEST_2', 'Growth', '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)', 499.00, 30, 'MONTHLY', 'MONTHLY', NULL, TRUE, TRUE, '["Storefront visible on InPinch user portal", "Unlimited products (more than 20 products)", "Customers can view and buy products", "Vendor panel dashboard access", "Real-time order notifications", "Priority merchant support"]'::jsonb, TRUE, 2
     WHERE NOT EXISTS (SELECT 1 FROM plans WHERE plan_code = 'MONTHLY_TEST_2');
 
     UPDATE plans SET price = 499.00, name = 'Growth', description = '1 Month Growth Merchant Plan (More than 20 products / Unlimited catalog)', billing_cycle = 'MONTHLY', billing_interval = 'MONTHLY', max_products = NULL, is_unlimited_products = TRUE, is_active = TRUE, sort_order = 2 WHERE plan_code = 'MONTHLY_TEST_2' AND price <= 2.00;
