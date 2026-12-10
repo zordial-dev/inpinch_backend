@@ -241,6 +241,69 @@ class VendorService {
   }
 
   /**
+   * Validates that a target category (by ID, slug, name, or alias) exists, is active,
+   * and is compatible with the merchant's immutable vendor_type ('product' | 'service').
+   * Returns the canonical category name from the categories table.
+   */
+  async validateAndResolveCategoryForMerchant(categoryInput, currentVendorType) {
+    if (categoryInput === undefined || categoryInput === null || String(categoryInput).trim() === '') {
+      throw new Error('Invalid or nonexistent business category selected.');
+    }
+
+    const val = String(categoryInput).trim();
+    let catRow = null;
+
+    if (/^\d+$/.test(val)) {
+      const r = await query(
+        `SELECT category_id, name, slug, type, is_active FROM categories WHERE category_id = ? LIMIT 1`,
+        [parseInt(val, 10)]
+      );
+      catRow = r.rows?.[0] || null;
+    }
+
+    if (!catRow) {
+      const r = await query(
+        `SELECT category_id, name, slug, type, is_active
+         FROM categories
+         WHERE LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?)
+         LIMIT 1`,
+        [val, val]
+      );
+      catRow = r.rows?.[0] || null;
+    }
+
+    if (!catRow) {
+      const { getCanonicalSlugForAlias } = require('../utils/categoryMapping');
+      const canonicalSlug = getCanonicalSlugForAlias(val);
+      if (canonicalSlug) {
+        const r = await query(
+          `SELECT category_id, name, slug, type, is_active
+           FROM categories
+           WHERE LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?)
+           LIMIT 1`,
+          [canonicalSlug, canonicalSlug]
+        );
+        catRow = r.rows?.[0] || null;
+      }
+    }
+
+    if (!catRow || !catRow.is_active) {
+      throw new Error(`Invalid or nonexistent business category "${val}".`);
+    }
+
+    const catType = String(catRow.type || 'all').trim().toLowerCase();
+    const merchantType = String(currentVendorType || 'product').trim().toLowerCase();
+
+    if (catType !== 'all' && catType !== merchantType) {
+      throw new Error(
+        `Category "${catRow.name}" (${catType}) is not compatible with ${merchantType.toUpperCase()} merchant type. Merchant type cannot be changed.`
+      );
+    }
+
+    return catRow.name;
+  }
+
+  /**
    * Updates store profile, business hours, GST, delivery charges, address, bank details, and store status.
    */
   async updateStoreSettings(vendorIdParam, settings) {
@@ -315,21 +378,23 @@ class VendorService {
     const currentVendor = currentRes.rows && currentRes.rows.length > 0 ? currentRes.rows[0] : {};
 
     // 1. Permanent Merchant Type Lock: cannot be changed after registration
-    if (vendor_type !== undefined && vendor_type !== null && String(vendor_type).trim() !== '') {
-      const incomingType = String(vendor_type).trim().toLowerCase();
+    const requestedVendorType = vendor_type ?? settings.vendorType ?? settings.merchant_type ?? settings.merchantType;
+    if (requestedVendorType !== undefined && requestedVendorType !== null && String(requestedVendorType).trim() !== '') {
+      const incomingType = String(requestedVendorType).trim().toLowerCase();
       const currentType = String(currentVendor.vendor_type || 'product').trim().toLowerCase();
       if (incomingType !== currentType) {
         throw new Error('Merchant type is permanently locked and cannot be changed after registration.');
       }
     }
 
-    // 2. Permanent Merchant Category Lock: cannot be changed after registration
-    if (category !== undefined && category !== null && String(category).trim() !== '') {
-      const incomingCat = String(category).trim().toLowerCase();
-      const currentCat = String(currentVendor.category || '').trim().toLowerCase();
-      if (currentCat && incomingCat !== currentCat) {
-        throw new Error('Merchant category is permanently locked and cannot be changed after registration.');
-      }
+    // 2. Allow Business Category Changes when valid, active, and compatible with Merchant Type
+    const rawCategoryInput = category !== undefined ? category : (settings.category_id ?? settings.categoryId ?? settings.business_category ?? settings.businessCategory);
+    let resolvedCategoryToSave = '';
+    if (rawCategoryInput !== undefined && rawCategoryInput !== null && String(rawCategoryInput).trim() !== '') {
+      resolvedCategoryToSave = await this.validateAndResolveCategoryForMerchant(
+        rawCategoryInput,
+        currentVendor.vendor_type || 'product'
+      );
     }
 
     // 3. Mobile Number Update through Settings with validation & verification
@@ -479,7 +544,6 @@ class VendorService {
            closing_time = COALESCE(NULLIF(?, ''), closing_time), 
            working_days = COALESCE(NULLIF(?, ''), working_days),
            business_type = COALESCE(NULLIF(?, ''), business_type),
-           vendor_type = COALESCE(NULLIF(?, ''), vendor_type),
            min_order_value = COALESCE(?, min_order_value), 
            max_quantity_limit = COALESCE(?, max_quantity_limit),
            delivery_charge = COALESCE(?, delivery_charge), 
@@ -508,7 +572,7 @@ class VendorService {
         finalPincode,
         finalShopNumber,
         finalShopNumber,
-        currentVendor.category || finalCategory,
+        resolvedCategoryToSave || '',
         finalBankName,
         finalAccountNumber,
         finalAccountNumber,
@@ -526,7 +590,6 @@ class VendorService {
         finalClosing,
         finalWorkingDays,
         finalBusinessType,
-        currentVendor.vendor_type || 'product',
         min_order_value !== undefined ? Number(min_order_value) : null,
         max_quantity_limit !== undefined ? Number(max_quantity_limit) : null,
         delivery_charge !== undefined ? Number(delivery_charge) : null,
@@ -539,6 +602,8 @@ class VendorService {
 
     const updatedRes = await query(`SELECT * FROM vendors WHERE vendor_id = ? OR public_id = ?`, [numId, rawIdStr]);
     const updatedVendor = updatedRes.rows && updatedRes.rows.length > 0 ? updatedRes.rows[0] : {};
+    const memoryCache = require('../utils/cache');
+    memoryCache.clear();
     delete updatedVendor.password;
     delete updatedVendor.password_hash;
     updatedVendor.updated_at = new Date().toISOString();

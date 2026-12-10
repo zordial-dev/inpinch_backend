@@ -669,7 +669,8 @@ async function resubmitVendorRequest(req, res) {
 
     if (currentVendor && currentVendor.vendor_id) {
       // 1. Permanent Merchant Type Lock
-      if (body.vendor_type && currentVendor.vendor_type && String(body.vendor_type).trim().toLowerCase() !== String(currentVendor.vendor_type).trim().toLowerCase()) {
+      const requestedType = body.vendor_type ?? body.vendorType ?? body.merchant_type ?? body.merchantType;
+      if (requestedType && currentVendor.vendor_type && String(requestedType).trim().toLowerCase() !== String(currentVendor.vendor_type).trim().toLowerCase()) {
         return res.status(400).json({
           success: false,
           error: 'Merchant type is permanently locked and cannot be changed.',
@@ -677,14 +678,22 @@ async function resubmitVendorRequest(req, res) {
         });
       }
 
-      // 2. Permanent Merchant Category Lock
-      if (body.category && currentVendor.category && String(body.category).trim().toLowerCase() !== String(currentVendor.category).trim().toLowerCase()) {
-        return res.status(400).json({
-          success: false,
-          error: 'Merchant category is permanently locked and cannot be changed.',
-          message: 'Merchant category is permanently locked and cannot be changed.'
-        });
+      // 2. Validate Category Compatibility when updating category
+      const rawCat = body.category ?? body.category_id ?? body.categoryId ?? body.business_category ?? body.businessCategory;
+      let resolvedResubmitCategory = null;
+      if (rawCat !== undefined && rawCat !== null && String(rawCat).trim() !== '') {
+        try {
+          const vendorService = require('../../services/vendorService');
+          resolvedResubmitCategory = await vendorService.validateAndResolveCategoryForMerchant(rawCat, currentVendor.vendor_type || 'product');
+        } catch (catErr) {
+          return res.status(400).json({
+            success: false,
+            error: catErr.message,
+            message: catErr.message
+          });
+        }
       }
+      body._resolvedCategory = resolvedResubmitCategory;
 
       // 3. Do not allow mobile number changes through registration-related profile update flows
       if (body.phone_number && currentVendor.phone_number) {
@@ -712,11 +721,12 @@ async function resubmitVendorRequest(req, res) {
         area = COALESCE(?, area),
         city = COALESCE(?, city),
         pincode = COALESCE(?, pincode),
+        category = COALESCE(?, category),
         status = 'PENDING',
         has_resubmitted = TRUE,
         resubmitted_at = CURRENT_TIMESTAMP
       WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ?
-    `, [body.store_name, body.vendor_name, currentVendor.phone_number || body.phone_number, body.gstin, body.pan_number, body.area, body.city, body.pincode, vendorId, String(vendorId)]);
+    `, [body.store_name, body.vendor_name, currentVendor.phone_number || body.phone_number, body.gstin, body.pan_number, body.area, body.city, body.pincode, body._resolvedCategory || null, vendorId, String(vendorId)]);
 
     return res.status(200).json({
       vendor_id: Number(vendorId),

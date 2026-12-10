@@ -705,6 +705,9 @@ async function updateSettings(req, res) {
         const errMsg = err.message || 'Failed to update store settings';
         const isClientError = errMsg.includes('permanently locked') || 
                               errMsg.includes('already registered') || 
+                              errMsg.includes('not compatible') ||
+                              errMsg.includes('Invalid or nonexistent') ||
+                              errMsg.includes('Merchant type') ||
                               errMsg.includes('Invalid') || 
                               errMsg.includes('OTP');
         const statusCode = isClientError ? 400 : 500;
