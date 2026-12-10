@@ -590,9 +590,9 @@ class VendorService {
     let vendorRes;
     if (isPureNum) {
       const numId = parseInt(rawIdStr, 10);
-      vendorRes = await query(`SELECT vendor_id, store_name FROM vendors WHERE vendor_id = ?`, [numId]);
+      vendorRes = await query(`SELECT vendor_id, store_name, status FROM vendors WHERE vendor_id = ?`, [numId]);
     } else {
-      vendorRes = await query(`SELECT vendor_id, store_name FROM vendors WHERE public_id = ? OR CAST(vendor_id AS TEXT) = ?`, [rawIdStr, rawIdStr]);
+      vendorRes = await query(`SELECT vendor_id, store_name, status FROM vendors WHERE public_id = ? OR CAST(vendor_id AS TEXT) = ?`, [rawIdStr, rawIdStr]);
     }
 
     if (!vendorRes.rows || vendorRes.rows.length === 0) {
@@ -600,24 +600,51 @@ class VendorService {
     }
 
     const actualVendorId = Number(vendorRes.rows[0].vendor_id);
+    const storeName = vendorRes.rows[0].store_name;
 
-    // Clean up vendor subscriptions and restore coupon usage limits atomically
-    const subscriptionService = require('./subscriptionService');
-    await subscriptionService.deleteSubscription({ vendorId: actualVendorId }).catch(err => {
-      console.warn(`[deleteVendorStore] Error cleaning up subscriptions for vendor ${actualVendorId}:`, err.message);
+    if (String(vendorRes.rows[0].status || '').toUpperCase() === 'DELETED') {
+      return { vendor_id: actualVendorId, store_name: storeName, already_deleted: true };
+    }
+
+    const { withTransaction } = require('../models/db');
+    await withTransaction(async (txQuery) => {
+      // Soft-delete store while preserving merchant record, subscriptions, payments, and orders
+      await txQuery(
+        `UPDATE vendors
+         SET status = 'DELETED',
+             deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP),
+             can_add_items = FALSE
+         WHERE vendor_id = ?`,
+        [actualVendorId]
+      );
+
+      // Hide catalog items & services from active storefront without deleting historical references
+      await txQuery(
+        `UPDATE items SET in_stock = FALSE, is_available = FALSE WHERE vendor_id = ?`,
+        [actualVendorId]
+      ).catch(() => {});
+
+      await txQuery(
+        `UPDATE services SET is_available = FALSE WHERE vendor_id = ?`,
+        [actualVendorId]
+      ).catch(() => {});
+
+      // Mark any active/pending subscriptions as CANCELLED without deleting subscription or payment history
+      await txQuery(
+        `UPDATE subscriptions
+         SET status = 'CANCELLED',
+             cancelled_at = COALESCE(cancelled_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE vendor_id = ? AND UPPER(COALESCE(status, '')) IN ('ACTIVE', 'PENDING')`,
+        [actualVendorId]
+      ).catch(() => {});
     });
-
-    // Delete associated items
-    await query(`DELETE FROM items WHERE vendor_id = ?`, [actualVendorId]).catch(() => {});
-    
-    // Delete vendor record
-    await query(`DELETE FROM vendors WHERE vendor_id = ?`, [actualVendorId]);
 
     // Clear cache
     const memoryCache = require('../utils/cache');
     memoryCache.clear();
 
-    return { vendor_id: actualVendorId, store_name: vendorRes.rows[0].store_name };
+    return { vendor_id: actualVendorId, store_name: storeName, soft_deleted: true };
   }
 
   /**

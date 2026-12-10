@@ -161,7 +161,7 @@ function serializeVendorForAdmin(v) {
     accepted_payment_methods: acceptedPaymentMethods,
     payment_methods: acceptedPaymentMethods,
     merchant_id: Number(v.vendor_id),
-    merchant_id: Number(v.vendor_id),
+    store_id: Number(v.vendor_id),
     vendor_id: Number(v.vendor_id),
     public_id: v.public_id || (v.vendor_id ? ('vnd@' + String(v.vendor_id).padStart(4, '0')) : ''),
     id: Number(v.vendor_id),
@@ -199,7 +199,13 @@ function serializeVendorForAdmin(v) {
     logo_url: v.logo || v.shop_image || v.avatar_url || '',
     description: v.description || '',
     status: (v.status || 'PENDING').toUpperCase(),
+    is_deleted: String(v.status || '').toUpperCase() === 'DELETED',
+    deleted_at: v.deleted_at || null,
     is_blocked: String(v.status || '').toUpperCase() === 'BLOCKED' || String(v.status || '').toUpperCase() === 'SUSPENDED',
+    subscription_plan: v.latest_subscription_plan || null,
+    subscription_status: v.latest_subscription_status || null,
+    total_paid_amount: v.total_paid_subscription_amount !== undefined && v.total_paid_subscription_amount !== null ? parseFloat(v.total_paid_subscription_amount) : 0,
+    successful_payments_count: v.successful_payments_count !== undefined && v.successful_payments_count !== null ? parseInt(v.successful_payments_count, 10) : 0,
     strike_count: Number(v.strikes || 0),
     strikes: Number(v.strikes || 0),
     flags_count: Number(v.strikes || 0),
@@ -348,9 +354,33 @@ async function listVendors(req, res) {
 
     let countSql = `SELECT COUNT(*) as total FROM vendors v LEFT JOIN societies s ON v.society_id = s.society_id`;
     let sql = `
-      SELECT v.*, s.society_name
+      SELECT v.*, s.society_name,
+             sub_latest.plan_name AS latest_subscription_plan,
+             sub_latest.status AS latest_subscription_status,
+             COALESCE(pay_agg.total_paid_subscription_amount, 0) AS total_paid_subscription_amount,
+             COALESCE(pay_agg.successful_payments_count, 0) AS successful_payments_count
       FROM vendors v
       LEFT JOIN societies s ON v.society_id = s.society_id
+      LEFT JOIN LATERAL (
+        SELECT sub.plan_name, sub.status
+        FROM subscriptions sub
+        WHERE sub.vendor_id = v.vendor_id
+        ORDER BY sub.subscription_id DESC
+        LIMIT 1
+      ) sub_latest ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(SUM(
+            CASE
+              WHEN UPPER(COALESCE(p.payment_status, '')) = 'REFUNDED' AND COALESCE(p.refund_amount, 0) = 0 THEN 0
+              ELSE GREATEST(0, COALESCE(p.amount, 0) - COALESCE(p.refund_amount, 0))
+            END
+          ), 0) AS total_paid_subscription_amount,
+          COUNT(*) AS successful_payments_count
+        FROM payments p
+        WHERE p.vendor_id = v.vendor_id
+          AND UPPER(COALESCE(p.payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED')
+      ) pay_agg ON TRUE
     `;
     const conditions = [];
     const params = [];
@@ -712,9 +742,33 @@ async function getVendorById(req, res) {
     const targetId = vendorId || id;
 
     const result = await query(
-      `SELECT v.*, s.society_name 
+      `SELECT v.*, s.society_name,
+              sub_latest.plan_name AS latest_subscription_plan,
+              sub_latest.status AS latest_subscription_status,
+              COALESCE(pay_agg.total_paid_subscription_amount, 0) AS total_paid_subscription_amount,
+              COALESCE(pay_agg.successful_payments_count, 0) AS successful_payments_count
        FROM vendors v 
        LEFT JOIN societies s ON v.society_id = s.society_id 
+       LEFT JOIN LATERAL (
+         SELECT sub.plan_name, sub.status
+         FROM subscriptions sub
+         WHERE sub.vendor_id = v.vendor_id
+         ORDER BY sub.subscription_id DESC
+         LIMIT 1
+       ) sub_latest ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT
+           COALESCE(SUM(
+             CASE
+               WHEN UPPER(COALESCE(p.payment_status, '')) = 'REFUNDED' AND COALESCE(p.refund_amount, 0) = 0 THEN 0
+               ELSE GREATEST(0, COALESCE(p.amount, 0) - COALESCE(p.refund_amount, 0))
+             END
+           ), 0) AS total_paid_subscription_amount,
+           COUNT(*) AS successful_payments_count
+         FROM payments p
+         WHERE p.vendor_id = v.vendor_id
+           AND UPPER(COALESCE(p.payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED')
+       ) pay_agg ON TRUE
        WHERE v.vendor_id = ? OR CAST(v.vendor_id AS TEXT) = ? OR v.public_id = ?`,
       [targetId, String(targetId), String(targetId)]
     );
@@ -723,7 +777,33 @@ async function getVendorById(req, res) {
       return sendStandardError(res, 404, `Vendor ID "${targetId}" not found.`, 'RESOURCE_NOT_FOUND');
     }
 
-    const vendorObj = serializeVendorForAdmin(result.rows[0]);
+    const rawVendor = result.rows[0];
+    const vendorObj = serializeVendorForAdmin(rawVendor);
+
+    const [subsHistoryRes, payHistoryRes] = await Promise.all([
+      query(
+        `SELECT s.*, p.plan_code, p.name AS plan_table_name
+         FROM subscriptions s
+         LEFT JOIN plans p ON s.plan_id = p.plan_id
+         WHERE s.vendor_id = ?
+         ORDER BY s.subscription_id DESC`,
+        [rawVendor.vendor_id]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT payment_id, subscription_id, vendor_id, order_id, amount, currency,
+                payment_status, status, payment_method, payment_gateway,
+                cashfree_order_id, cashfree_payment_id, transaction_id,
+                refund_id, refund_amount, refunded_at, paid_at, created_at
+         FROM payments
+         WHERE vendor_id = ?
+         ORDER BY created_at DESC, payment_id DESC`,
+        [rawVendor.vendor_id]
+      ).catch(() => ({ rows: [] }))
+    ]);
+
+    vendorObj.subscriptions = subsHistoryRes.rows || [];
+    vendorObj.payment_history = payHistoryRes.rows || [];
+
     return respond(res, 200, vendorObj, 'Vendor details retrieved successfully.');
   } catch (err) {
     return sendStandardError(res, 500, 'Failed to fetch vendor details.', 'INTERNAL_SERVER_ERROR');
@@ -926,7 +1006,50 @@ async function updateVendorStatus(req, res) {
   }
 }
 async function bulkVendorAction(req, res) { return respond(res, 200, {}, 'Bulk vendor action completed.'); }
-async function getVendorPayments(req, res) { return respond(res, 200, [], 'Vendor payments.'); }
+async function getVendorPayments(req, res) {
+  try {
+    const targetId = req.params.id || req.params.vendorId;
+    const vRes = await query(
+      `SELECT vendor_id, public_id, vendor_name, store_name, status, deleted_at, created_at
+       FROM vendors
+       WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ? OR public_id = ?
+       LIMIT 1`,
+      [targetId, String(targetId), String(targetId)]
+    );
+    if (!vRes.rows || vRes.rows.length === 0) {
+      return sendStandardError(res, 404, `Vendor ID "${targetId}" not found.`, 'RESOURCE_NOT_FOUND');
+    }
+    const vendor = vRes.rows[0];
+    const payRes = await query(
+      `SELECT payment_id, subscription_id, vendor_id, order_id, amount, currency,
+              payment_status, status, payment_method, payment_gateway,
+              cashfree_order_id, cashfree_payment_id, transaction_id,
+              refund_id, refund_amount, refunded_at, paid_at, created_at,
+              CASE
+                WHEN UPPER(COALESCE(payment_status, '')) = 'REFUNDED' AND COALESCE(refund_amount, 0) = 0 THEN 0
+                WHEN UPPER(COALESCE(payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED')
+                  THEN GREATEST(0, COALESCE(amount, 0) - COALESCE(refund_amount, 0))
+                ELSE 0
+              END AS net_amount
+       FROM payments
+       WHERE vendor_id = ?
+       ORDER BY created_at DESC, payment_id DESC`,
+      [vendor.vendor_id]
+    );
+    const rows = payRes.rows || [];
+    const totalPaid = rows.reduce((sum, r) => sum + parseFloat(r.net_amount || 0), 0);
+
+    return respond(res, 200, rows, 'Vendor payments retrieved successfully.', {
+      vendor_id: Number(vendor.vendor_id),
+      vendor_status: vendor.status,
+      is_deleted: String(vendor.status || '').toUpperCase() === 'DELETED',
+      total_paid_amount: Number(totalPaid.toFixed(2))
+    });
+  } catch (err) {
+    console.error('[getVendorPayments Error]:', err);
+    return sendStandardError(res, 500, 'Failed to fetch vendor payments.');
+  }
+}
 
 // Module 4: Users Directory & Sub-resources
 async function listUsers(req, res) {
@@ -2389,20 +2512,50 @@ async function listSubscriptions(req, res) {
 }
 async function getFinancialStats(req, res) {
   try {
-    const statsRes = await query(`
-      SELECT 
-        COUNT(CASE WHEN UPPER(status) = 'ACTIVE' AND end_date >= CURRENT_DATE THEN 1 END) as active_subscriptions,
-        COUNT(CASE WHEN UPPER(status) = 'EXPIRED' OR end_date < CURRENT_DATE THEN 1 END) as expired_subscriptions,
-        COALESCE(SUM(final_price), 0) as total_subscription_revenue
-      FROM subscriptions
-    `).catch(() => ({ rows: [{ active_subscriptions: 0, expired_subscriptions: 0, total_subscription_revenue: 0 }] }));
+    const [subCountsRes, subRevRes] = await Promise.all([
+      query(`
+        SELECT 
+          COUNT(CASE WHEN UPPER(status) = 'ACTIVE' AND end_date >= CURRENT_DATE THEN 1 END) as active_subscriptions,
+          COUNT(CASE WHEN UPPER(status) = 'EXPIRED' OR end_date < CURRENT_DATE THEN 1 END) as expired_subscriptions
+        FROM subscriptions
+      `).catch(() => ({ rows: [{ active_subscriptions: 0, expired_subscriptions: 0 }] })),
+      query(`
+        SELECT
+          (
+            SELECT COALESCE(SUM(
+              CASE
+                WHEN UPPER(COALESCE(p.payment_status, '')) = 'REFUNDED' AND COALESCE(p.refund_amount, 0) = 0 THEN 0
+                ELSE GREATEST(0, COALESCE(p.amount, 0) - COALESCE(p.refund_amount, 0))
+              END
+            ), 0)
+            FROM payments p
+            WHERE (p.subscription_id IS NOT NULL OR p.order_id LIKE 'SUB_%')
+              AND UPPER(COALESCE(p.payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED')
+          ) + (
+            SELECT COALESCE(SUM(GREATEST(0, COALESCE(s.final_price, 0))), 0)
+            FROM subscriptions s
+            WHERE UPPER(COALESCE(s.status, '')) IN ('ACTIVE', 'EXPIRED', 'CANCELLED')
+              AND COALESCE(s.final_price, 0) > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM payments p2
+                WHERE p2.vendor_id = s.vendor_id
+                  AND UPPER(COALESCE(p2.payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED', 'REFUNDED')
+                  AND (
+                    p2.subscription_id = s.subscription_id
+                    OR (s.cashfree_order_id IS NOT NULL AND p2.order_id = s.cashfree_order_id)
+                    OR (s.cashfree_payment_id IS NOT NULL AND p2.cashfree_payment_id = s.cashfree_payment_id)
+                  )
+              )
+          ) AS total_subscription_revenue
+      `).catch(() => ({ rows: [{ total_subscription_revenue: 0 }] }))
+    ]);
 
     const { plans, currentPrice } = await getActiveSubscriptionPlansAndPrice();
 
     return respond(res, 200, {
-      active_subscriptions: parseInt(statsRes.rows[0]?.active_subscriptions || 0, 10),
-      expired_subscriptions: parseInt(statsRes.rows[0]?.expired_subscriptions || 0, 10),
-      total_subscription_revenue: parseFloat(statsRes.rows[0]?.total_subscription_revenue || 0),
+      active_subscriptions: parseInt(subCountsRes.rows[0]?.active_subscriptions || 0, 10),
+      expired_subscriptions: parseInt(subCountsRes.rows[0]?.expired_subscriptions || 0, 10),
+      total_subscription_revenue: parseFloat(subRevRes.rows[0]?.total_subscription_revenue || 0),
       monthly_subscription_price: currentPrice,
       subscription_price: currentPrice,
       subscription_fee: currentPrice,
@@ -2536,7 +2689,22 @@ async function getOrderByIdAdmin(req, res) {
   }
 }
 async function flagOrderAudit(req, res) { return respond(res, 200, {}, 'Order audit flagged.'); }
-async function getPaymentTransactions(req, res) { return respond(res, 200, [], 'Payment transactions.'); }
+async function getPaymentTransactions(req, res) {
+  try {
+    const payRes = await query(`
+      SELECT p.*, v.store_name, v.vendor_name, v.status AS vendor_status,
+             (UPPER(COALESCE(v.status, '')) = 'DELETED') AS is_vendor_deleted
+      FROM payments p
+      LEFT JOIN vendors v ON p.vendor_id = v.vendor_id
+      ORDER BY p.created_at DESC, p.payment_id DESC
+      LIMIT 200
+    `);
+    return respond(res, 200, payRes.rows || [], 'Payment transactions retrieved from database.');
+  } catch (err) {
+    console.error('[getPaymentTransactions Error]:', err);
+    return sendStandardError(res, 500, 'Failed to fetch payment transactions.');
+  }
+}
 async function processRefund(req, res) { return respond(res, 200, {}, 'Refund processed.'); }
 
 // Module 7: Promotions (Delegates cleanly to Coupon Management System)
@@ -2618,16 +2786,30 @@ async function markAllNotificationsRead(req, res) { return respond(res, 200, {},
 
 async function getRevenueDashboard(req, res) {
   try {
-    const revRes = await query(`
-      SELECT 
-        COALESCE(SUM(total_amount), 0) as total_revenue,
-        COUNT(*) as total_orders,
-        COUNT(CASE WHEN UPPER(COALESCE(payment_status, '')) IN ('SUCCESS', 'PAID') THEN 1 END) as paid_orders
-      FROM orders
-    `).catch(() => ({ rows: [{ total_revenue: 0, total_orders: 0, paid_orders: 0 }] }));
+    const [revRes, subRevRes] = await Promise.all([
+      query(`
+        SELECT 
+          COALESCE(SUM(CASE WHEN UPPER(COALESCE(payment_status, '')) IN ('SUCCESS', 'PAID') THEN total_amount ELSE 0 END), 0) as total_revenue,
+          COUNT(*) as total_orders,
+          COUNT(CASE WHEN UPPER(COALESCE(payment_status, '')) IN ('SUCCESS', 'PAID') THEN 1 END) as paid_orders
+        FROM orders
+      `).catch(() => ({ rows: [{ total_revenue: 0, total_orders: 0, paid_orders: 0 }] })),
+      query(`
+        SELECT COALESCE(SUM(
+          CASE
+            WHEN UPPER(COALESCE(payment_status, '')) = 'REFUNDED' AND COALESCE(refund_amount, 0) = 0 THEN 0
+            ELSE GREATEST(0, COALESCE(amount, 0) - COALESCE(refund_amount, 0))
+          END
+        ), 0) AS total_subscription_revenue
+        FROM payments
+        WHERE (subscription_id IS NOT NULL OR order_id LIKE 'SUB_%')
+          AND UPPER(COALESCE(payment_status, '')) IN ('SUCCESS', 'PAID', 'CAPTURED')
+      `).catch(() => ({ rows: [{ total_subscription_revenue: 0 }] }))
+    ]);
     const row = revRes.rows[0] || {};
     return respond(res, 200, {
       total_revenue: parseFloat(row.total_revenue || 0),
+      total_subscription_revenue: parseFloat(subRevRes.rows[0]?.total_subscription_revenue || 0),
       total_orders: parseInt(row.total_orders || 0, 10),
       paid_orders: parseInt(row.paid_orders || 0, 10)
     }, 'Revenue dashboard retrieved from database.');
