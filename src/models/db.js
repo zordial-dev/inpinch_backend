@@ -855,7 +855,8 @@ async function setupTablesPg() {
     `ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_unlimited_products BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE plans ADD COLUMN IF NOT EXISTS can_view_customer_leads BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_sharing_consent BOOLEAN DEFAULT FALSE`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_sharing_consent_updated_at TIMESTAMP`
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_sharing_consent_updated_at TIMESTAMP`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP`
   ];
   await Promise.all(subscriptionColumns.map(colSql => pgPool.query(colSql).catch(() => { })));
 

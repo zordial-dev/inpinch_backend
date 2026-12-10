@@ -826,8 +826,9 @@ async function deleteStore(req, res) {
 
         res.status(200).json({
             success: true,
-            message: `Vendor store "${result.store_name}" (ID: ${result.vendor_id}) and associated items deleted successfully.`,
-            vendor_id: result.vendor_id
+            message: `Vendor store "${result.store_name}" (ID: ${result.vendor_id}) deleted successfully. Merchant record and subscription payment history remain preserved.`,
+            vendor_id: result.vendor_id,
+            soft_deleted: true
         });
     } catch (err) {
         console.error('Error deleting vendor store:', err);
