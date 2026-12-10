@@ -839,7 +839,25 @@ async function updateVendor(req, res) {
     const newAddress = b.address !== undefined ? b.address : v.address;
     const newCity = b.city !== undefined ? b.city : v.city;
     const newPincode = b.pincode !== undefined ? b.pincode : v.pincode;
-    const newCategory = b.category !== undefined ? b.category : v.category;
+    const requestedAdminType = b.vendor_type ?? b.vendorType ?? b.merchant_type ?? b.merchantType;
+    if (requestedAdminType !== undefined && requestedAdminType !== null && String(requestedAdminType).trim() !== '') {
+      const incomingAdminType = String(requestedAdminType).trim().toLowerCase();
+      const currentAdminType = String(v.vendor_type || 'product').trim().toLowerCase();
+      if (incomingAdminType !== currentAdminType) {
+        return sendStandardError(res, 400, 'Merchant type is permanently locked and cannot be changed.', 'MERCHANT_TYPE_LOCKED');
+      }
+    }
+
+    let newCategory = v.category;
+    const rawAdminCat = b.category !== undefined ? b.category : (b.category_id ?? b.categoryId);
+    if (rawAdminCat !== undefined && rawAdminCat !== null && String(rawAdminCat).trim() !== '') {
+      try {
+        const vendorService = require('../../services/vendorService');
+        newCategory = await vendorService.validateAndResolveCategoryForMerchant(rawAdminCat, v.vendor_type || 'product');
+      } catch (catErr) {
+        return sendStandardError(res, 400, catErr.message, 'INVALID_CATEGORY');
+      }
+    }
     const newGstin = b.gstin !== undefined ? b.gstin : v.gstin;
     const newMinOrder = b.min_order_value !== undefined ? b.min_order_value : v.min_order_value;
     const newDeliveryCharge = b.delivery_charge !== undefined ? b.delivery_charge : v.delivery_charge;
