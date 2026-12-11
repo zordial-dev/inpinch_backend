@@ -3,6 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const publicDiscoveryController = require('../../controllers/Storefront/publicDiscoveryController');
+const ordersController = require('../../controllers/User/ordersController');
 const { validateRequest } = require('../../middleware/validate');
 const { citySearchSchema, discoverQuerySchema } = require('../../schemas/cityDiscoverySchema');
 const {
@@ -76,6 +77,9 @@ router.get('/services/:id', publicDiscoveryController.getServiceById);
 
 // GET /api/public/merchants/:id - Merchant storefront with items, services, contacts
 router.get(['/merchants/:id', '/vendors/:id', '/stores/:id'], publicDiscoveryController.getMerchantById);
+
+// GET /api/public/orders/track/:token - Token-scoped order tracking
+router.get('/orders/track/:token', ordersController.trackOrderByToken);
 
 module.exports = router;
 

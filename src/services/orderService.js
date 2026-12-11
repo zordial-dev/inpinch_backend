@@ -212,7 +212,8 @@ class OrderService {
             items: orderResult.items || items,
             orderTime: new Date(),
             paymentStatus: 'COD',
-            deliveryAddress: address
+            deliveryAddress: address,
+            userId: user_id
           });
 
           if (waResult && waResult.success) {

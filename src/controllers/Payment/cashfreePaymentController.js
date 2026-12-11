@@ -451,7 +451,8 @@ async function verifyOrderPayment(req, res) {
               totalAmount: verifiedAmount,
               orderId: targetOrderId,
               transactionId: verifiedPaymentId,
-              paymentTime: new Date()
+              paymentTime: new Date(),
+              userId: existingOrder?.user_id || req.user?.user_id || req.user?.id || ''
             });
 
             if (waResult && waResult.success) {
@@ -941,7 +942,8 @@ async function cashfreeWebhook(req, res) {
                     totalAmount: Number(ord.total_amount || paymentAmount),
                     orderId: ord.order_id,
                     transactionId: finalTxId,
-                    paymentTime: finalPaidAt
+                    paymentTime: finalPaidAt,
+                    userId: ord.user_id || ''
                   });
 
                   if (waResult && waResult.success) {

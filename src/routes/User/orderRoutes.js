@@ -73,6 +73,9 @@ router.get('/:orderId/refund-status', authenticateToken, requireAuth, ordersCont
 router.get('/:orderId/refund', authenticateToken, requireAuth, ordersController.getOrderRefundStatus);
 router.get('/:orderId/commission-breakdown', authenticateToken, requireAuth, ordersController.getOrderCommissionBreakdown);
 
+// Public token-scoped order tracking endpoint (used by WhatsApp "Track Your Order" button)
+router.get('/track/:token', ordersController.trackOrderByToken);
+
 // GET /api/orders/:orderId - Single order detail lookup
 router.get('/:orderId', authenticateToken, requireAuth, ordersController.getOrderById);
 
