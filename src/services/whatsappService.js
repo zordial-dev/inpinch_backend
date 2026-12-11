@@ -381,6 +381,13 @@ function isSubscriptionExpiryTemplateApproved() {
  * Resolves active template names with support for environment overrides and version switches.
  * Defaults to the approved v2 structured line-by-line templates.
  */
+function isOrderTrackButtonEnabled(options = {}) {
+  if (typeof options.includeTrackButton === 'boolean') {
+    return options.includeTrackButton;
+  }
+  return process.env.WHATSAPP_ORDER_TRACK_BUTTON_ENABLED === 'true';
+}
+
 function getActiveTemplateNames() {
   const useV1 = process.env.WHATSAPP_USE_V1_TEMPLATES === 'true';
   return {
@@ -520,6 +527,8 @@ async function sendPaymentSuccessCustomerWhatsApp({
   orderId,
   transactionId,
   paymentTime,
+  userId = '',
+  trackingToken = null,
   options = {}
 }) {
   const activeTemplates = getActiveTemplateNames();
@@ -529,6 +538,11 @@ async function sendPaymentSuccessCustomerWhatsApp({
   const ordIdStr = formatOrderId(orderId);
   const txRef = String(transactionId || 'cf_pay_confirmed').trim();
   const timeStr = formatDateTimeIST(paymentTime);
+
+  const { buildOrderTrackingUrl } = require('../utils/orderTrackingToken');
+  const tracking = trackingToken
+    ? { token: String(trackingToken), url: null }
+    : buildOrderTrackingUrl({ orderId, userId });
 
   const components = [
     {
@@ -543,13 +557,24 @@ async function sendPaymentSuccessCustomerWhatsApp({
     }
   ];
 
-  return sendWhatsAppTemplate(customerPhone, templateName, components, options);
+  if (isOrderTrackButtonEnabled(options)) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [
+        { type: 'text', text: tracking.token }
+      ]
+    });
+  }
+
+  const res = await sendWhatsAppTemplate(customerPhone, templateName, components, options);
+  return { ...res, trackingUrl: tracking.url, trackingToken: tracking.token };
 }
 
 /**
  * Template B: Order Received Confirmation – Customer (Status: APPROVED)
- * Template: inpinch_order_received_customer (UTILITY, en_US)
- * Message: "Hi {{1}}, your order {{2}} has been placed with {{3}} for {{4}}. Summary: {{5}}. Order Time: {{6}}. Payment Status: {{7}}. Delivery Address: {{8}}. Thank you for ordering with InPinch!"
+ * Template: inpinch_order_received_customer / inpinch_order_received_v2 (UTILITY, en_US)
  */
 async function sendOrderReceivedCustomerWhatsApp({
   customerPhone,
@@ -561,6 +586,8 @@ async function sendOrderReceivedCustomerWhatsApp({
   orderTime,
   paymentStatus,
   deliveryAddress,
+  userId = '',
+  trackingToken = null,
   options = {}
 }) {
   const activeTemplates = getActiveTemplateNames();
@@ -573,6 +600,11 @@ async function sendOrderReceivedCustomerWhatsApp({
   const timeStr = formatDateTimeIST(orderTime);
   const payStatusStr = String(paymentStatus || 'PENDING').trim().toUpperCase();
   const addressStr = formatAddressSummary(deliveryAddress);
+
+  const { buildOrderTrackingUrl } = require('../utils/orderTrackingToken');
+  const tracking = trackingToken
+    ? { token: String(trackingToken), url: null }
+    : buildOrderTrackingUrl({ orderId, userId });
 
   const components = [
     {
@@ -590,7 +622,19 @@ async function sendOrderReceivedCustomerWhatsApp({
     }
   ];
 
-  return sendWhatsAppTemplate(customerPhone, templateName, components, options);
+  if (isOrderTrackButtonEnabled(options)) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [
+        { type: 'text', text: tracking.token }
+      ]
+    });
+  }
+
+  const res = await sendWhatsAppTemplate(customerPhone, templateName, components, options);
+  return { ...res, trackingUrl: tracking.url, trackingToken: tracking.token };
 }
 
 /**

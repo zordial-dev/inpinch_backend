@@ -2128,6 +2128,90 @@ async function getCustomerCancellationCharges(req, res) {
   }
 }
 
+/**
+ * GET /api/orders/track/:token (also /api/public/orders/track/:token)
+ * Securely returns order tracking details for a signed, order-scoped tracking token.
+ */
+async function trackOrderByToken(req, res) {
+  try {
+    const { token } = req.params;
+    const { verifyOrderTrackingToken } = require('../../utils/orderTrackingToken');
+    const verified = verifyOrderTrackingToken(token);
+
+    if (!verified.valid) {
+      return res.status(401).json({
+        success: false,
+        code: verified.reason || 'INVALID_TRACKING_TOKEN',
+        error: 'Invalid or expired order tracking link.'
+      });
+    }
+
+    const whereParams = [verified.orderId];
+    let sql = `
+      SELECT o.order_id, o.user_id, o.vendor_id, o.status, o.payment_method, o.payment_status,
+             o.total_amount, o.subtotal_amount, o.discount_amount, o.coupon_code,
+             o.delivery_charge, o.created_at,
+             v.store_name, v.city AS store_city, v.area AS store_area
+      FROM orders o
+      LEFT JOIN vendors v ON o.vendor_id = v.vendor_id
+      WHERE o.order_id = ?
+    `;
+    if (verified.userId) {
+      sql += ` AND CAST(o.user_id AS TEXT) = ?`;
+      whereParams.push(String(verified.userId));
+    }
+    sql += ` LIMIT 1`;
+
+    const orderRes = await query(sql, whereParams);
+    if (!orderRes.rows || orderRes.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        code: 'ORDER_NOT_FOUND',
+        error: 'Order not found for this tracking link.'
+      });
+    }
+
+    const o = orderRes.rows[0];
+    const itemsRes = await query(
+      `SELECT od.item_id, od.quantity, od.unit_price, od.item_total, i.item_name
+       FROM order_details od
+       LEFT JOIN items i ON od.item_id = i.item_id
+       WHERE od.order_id = ?`,
+      [o.order_id]
+    ).catch(() => ({ rows: [] }));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        order_id: Number(o.order_id),
+        order_number: `#ORD-${o.order_id}`,
+        status: o.status,
+        payment_method: o.payment_method,
+        payment_status: o.payment_status,
+        total_amount: parseFloat(o.total_amount || 0),
+        subtotal_amount: parseFloat(o.subtotal_amount || 0),
+        discount_amount: parseFloat(o.discount_amount || 0),
+        delivery_charge: parseFloat(o.delivery_charge || 0),
+        store_name: o.store_name || 'InPinch Store',
+        store_area: o.store_area || null,
+        store_city: o.store_city || null,
+        created_at: formatISTISO(o.created_at),
+        created_at_readable: formatISTReadable(o.created_at),
+        items: (itemsRes.rows || []).map((it) => ({
+          item_id: Number(it.item_id),
+          item_name: it.item_name || 'Item',
+          quantity: Number(it.quantity || 1),
+          unit_price: parseFloat(it.unit_price || 0),
+          item_total: parseFloat(it.item_total || 0)
+        }))
+      }
+    });
+  } catch (err) {
+    console.error('[trackOrderByToken Error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load order tracking details.' });
+  }
+}
+
 module.exports = {
   redirectToWhatsAppOrder,
   buildWhatsAppOrderMessage,
@@ -2146,5 +2230,6 @@ module.exports = {
   getCheckoutSummary,
   getOrderRefundStatus,
   getUserRefunds,
-  getPaymentEligibility
+  getPaymentEligibility,
+  trackOrderByToken
 };
