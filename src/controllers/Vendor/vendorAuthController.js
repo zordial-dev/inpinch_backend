@@ -1259,23 +1259,35 @@ async function loginVendorWithOtp(req, res) {
 
     // 1. Verify OTP code
     if (isEmail) {
-      const verifyRes = verifyOTP(cleanTarget.toLowerCase(), cleanOtp);
+      const verifyRes = verifyOTP(cleanTarget.toLowerCase(), cleanOtp, { expectedChannel: 'EMAIL' });
       if (!verifyRes || !verifyRes.valid) {
         return res.status(400).json({
           success: false,
+          ...(verifyRes?.code ? { code: verifyRes.code } : {}),
           error: verifyRes?.reason || 'Invalid or expired OTP code. Please enter the correct verification code.'
         });
       }
     } else if (channel === 'whatsapp') {
-      const verifyRes = verifyOTP(cleanTarget, cleanOtp);
+      const verifyRes = verifyOTP(cleanTarget, cleanOtp, { expectedChannel: 'WHATSAPP' });
       if (!verifyRes || !verifyRes.valid) {
         return res.status(400).json({
           success: false,
           channel: 'whatsapp',
+          ...(verifyRes?.code ? { code: verifyRes.code } : {}),
           error: verifyRes?.reason || 'Invalid or expired WhatsApp OTP code. Please enter the correct verification code.'
         });
       }
     } else {
+      const { checkOtpChannelMismatch } = require('../../utils/auth');
+      const smsMismatch = checkOtpChannelMismatch(cleanTarget, 'SMS');
+      if (smsMismatch.mismatch) {
+        return res.status(400).json({
+          success: false,
+          code: smsMismatch.code,
+          error: smsMismatch.reason
+        });
+      }
+
       const verId = verification_id || verificationId;
       try {
         const verifyRes = await verifyCentralOTP(cleanTarget, cleanOtp, country_code || countryCode, verId);
@@ -1283,11 +1295,7 @@ async function loginVendorWithOtp(req, res) {
           return res.status(400).json({ error: 'Invalid or expired OTP code. Please enter the correct verification code.' });
         }
       } catch (otpErr) {
-        // Fallback check against in-memory WhatsApp OTP
-        const fallbackRes = verifyOTP(cleanTarget, cleanOtp);
-        if (!fallbackRes || !fallbackRes.valid) {
-          return res.status(400).json({ error: otpErr.message || 'Invalid or expired OTP code.' });
-        }
+        return res.status(400).json({ error: otpErr.message || 'Invalid or expired OTP code.' });
       }
     }
 
