@@ -215,48 +215,125 @@ function normalizePhone(phone) {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
-/**
- * Generates a 6-digit numeric OTP for email or phone number identifier.
- */
-function generateOTP(identifier) {
-  const isEmail = String(identifier || '').includes('@');
-  const cleanId = isEmail ? String(identifier).toLowerCase().trim() : normalizePhone(identifier);
-  
-  let otp = Math.floor(100000 + Math.random() * 900000).toString();
+const latestOtpChannelStore = new Map();
 
+function normalizeOtpChannel(channel) {
+  const ch = String(channel || '').trim().toUpperCase();
+  if (ch === 'WHATSAPP') return 'WHATSAPP';
+  if (ch === 'EMAIL') return 'EMAIL';
+  if (ch === 'SMS' || ch === 'MOBILE_SMS') return 'SMS';
+  return 'INTERNAL';
+}
+
+function normalizeOtpIdentifier(identifier) {
+  const isEmail = String(identifier || '').includes('@');
+  return isEmail ? String(identifier).toLowerCase().trim() : normalizePhone(identifier);
+}
+
+/**
+ * Records the delivery channel of the most recent OTP dispatched to an identifier
+ * (used for external providers like Message Central SMS as well as internal OTPs).
+ */
+function recordOtpChannelDispatch(identifier, channel, meta = {}) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const normChannel = normalizeOtpChannel(channel);
+  const expiresAt = Date.now() + authConfig.otp.ttlMs;
+  latestOtpChannelStore.set(cleanId, {
+    channel: normChannel,
+    expiresAt,
+    verificationId: meta.verificationId || null
+  });
+}
+
+/**
+ * Checks whether verifying on `expectedChannel` conflicts with the active OTP channel
+ * dispatched to `identifier`, without consuming or mutating any stored OTP.
+ */
+function checkOtpChannelMismatch(identifier, expectedChannel) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const normExpected = normalizeOtpChannel(expectedChannel);
+  const latest = latestOtpChannelStore.get(cleanId);
+  if (!latest) return { mismatch: false };
+  if (Date.now() > latest.expiresAt) {
+    latestOtpChannelStore.delete(cleanId);
+    return { mismatch: false };
+  }
+  if (latest.channel !== normExpected) {
+    return {
+      mismatch: true,
+      actualChannel: latest.channel,
+      expectedChannel: normExpected,
+      code: 'OTP_CHANNEL_MISMATCH',
+      reason: 'This OTP was sent through a different channel. Please use the correct verification method.'
+    };
+  }
+  return { mismatch: false };
+}
+
+/**
+ * Generates a 6-digit numeric OTP for email or phone number identifier, bound to its delivery channel.
+ */
+function generateOTP(identifier, options = {}) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const channel = normalizeOtpChannel(options.channel || (String(identifier || '').includes('@') ? 'EMAIL' : 'WHATSAPP'));
+
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
   const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
   const expiresAt = Date.now() + authConfig.otp.ttlMs;
 
-  otpStore.set(cleanId, {
+  otpStore.set(`${channel}:${cleanId}`, {
     otpHash,
     expiresAt,
-    attempts: 0
+    attempts: 0,
+    channel
   });
 
+  recordOtpChannelDispatch(cleanId, channel);
   return otp;
 }
 
 /**
- * Verifies an OTP for a given email or phone number identifier.
+ * Verifies an OTP for a given email or phone number identifier, enforcing strict channel binding.
  */
-function verifyOTP(identifier, inputOtp) {
+function verifyOTP(identifier, inputOtp, options = {}) {
   const cleanCode = String(inputOtp || '').trim();
   if (!cleanCode) {
-    return { valid: false, message: 'OTP code is required' };
+    return { valid: false, message: 'OTP code is required', reason: 'OTP code is required' };
   }
 
-  const isEmail = String(identifier || '').includes('@');
-  const cleanId = isEmail ? String(identifier).toLowerCase().trim() : normalizePhone(identifier);
-  const entry = otpStore.get(cleanId);
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const expectedChannel = normalizeOtpChannel(
+    options.expectedChannel || options.channel || (String(identifier || '').includes('@') ? 'EMAIL' : 'WHATSAPP')
+  );
+
+  const mismatch = checkOtpChannelMismatch(cleanId, expectedChannel);
+  if (mismatch.mismatch) {
+    return {
+      valid: false,
+      code: mismatch.code,
+      reason: mismatch.reason
+    };
+  }
+
+  const storeKey = `${expectedChannel}:${cleanId}`;
+  const entry = otpStore.get(storeKey);
   if (!entry) return { valid: false, reason: 'OTP expired or not found' };
 
+  if (entry.channel !== expectedChannel) {
+    return {
+      valid: false,
+      code: 'OTP_CHANNEL_MISMATCH',
+      reason: 'This OTP was sent through a different channel. Please use the correct verification method.'
+    };
+  }
+
   if (Date.now() > entry.expiresAt) {
-    otpStore.delete(cleanId);
+    otpStore.delete(storeKey);
     return { valid: false, reason: 'OTP has expired' };
   }
 
   if (entry.attempts >= authConfig.otp.maxAttempts) {
-    otpStore.delete(cleanId);
+    otpStore.delete(storeKey);
     return { valid: false, reason: 'Maximum OTP verification attempts exceeded' };
   }
 
@@ -264,8 +341,9 @@ function verifyOTP(identifier, inputOtp) {
   const inputHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
 
   if (inputHash === entry.otpHash) {
-    otpStore.delete(cleanId);
-    return { valid: true, message: 'OTP verified successfully' };
+    otpStore.delete(storeKey);
+    latestOtpChannelStore.delete(cleanId);
+    return { valid: true, message: 'OTP verified successfully', channel: expectedChannel };
   }
 
   return { valid: false, reason: 'Invalid OTP code' };
@@ -281,6 +359,8 @@ module.exports = {
   revokeToken,
   generateOTP,
   verifyOTP,
+  recordOtpChannelDispatch,
+  checkOtpChannelMismatch,
   normalizePhone,
   verifyFirebaseToken
 };

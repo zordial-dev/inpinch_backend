@@ -2,7 +2,7 @@
 const { query } = require('../models/db');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../services/whatsappService');
-const { generateOTP, verifyOTP, generateTokens } = require('../utils/auth');
+const { generateOTP, verifyOTP, generateTokens, recordOtpChannelDispatch, checkOtpChannelMismatch } = require('../utils/auth');
 const { sendEmail } = require('../services/emailService');
 const { otpTemplate } = require('../templates/emailTemplates');
 const { checkCooldown, recordOtpSent, resetCooldown, getCooldownStatus } = require('../utils/otpCooldown');
@@ -224,7 +224,7 @@ const sendMobileOtpController = async (req, res) => {
     // ─────────────────────────────────────────────────────────────────────────
     if (channel === 'whatsapp') {
       try {
-        const generatedCode = generateOTP(cleanTarget);
+        const generatedCode = generateOTP(cleanTarget, { channel: 'WHATSAPP' });
         const waResult = await sendWhatsAppOtp(cleanTarget, generatedCode, { countryCode });
 
         // Record progressive cooldown entry upon successful dispatch
@@ -257,6 +257,7 @@ const sendMobileOtpController = async (req, res) => {
     // ─────────────────────────────────────────────────────────────────────────
     const otpLength = Number(req.body.otp_length || req.body.otpLength || 6);
     const result = await sendCentralOTP(phone, countryCode, 'SMS', otpLength);
+    recordOtpChannelDispatch(cleanTarget, 'SMS', { verificationId: result.verificationId });
 
     // Record progressive cooldown entry upon successful dispatch
     const cooldownInfo = recordOtpSent(cleanTarget);
@@ -309,15 +310,16 @@ const verifyMobileOtpController = async (req, res) => {
     const cleanOtp = String(otp).trim();
     const cleanPhone = String(phone).trim();
 
-    // If channel is explicitly WhatsApp, verify using internal auth hash store
+    // If channel is explicitly WhatsApp, verify using WhatsApp channel-bound store
     if (channel === 'whatsapp') {
-      const verifyResult = verifyOTP(cleanPhone, cleanOtp);
+      const verifyResult = verifyOTP(cleanPhone, cleanOtp, { expectedChannel: 'WHATSAPP' });
       if (!verifyResult || !verifyResult.valid) {
         return res.status(400).json({
           success: false,
           verified: false,
           valid: false,
           channel: 'whatsapp',
+          ...(verifyResult?.code ? { code: verifyResult.code } : {}),
           error: verifyResult?.reason || 'Invalid or expired WhatsApp OTP code',
           message: verifyResult?.reason || 'Invalid or expired WhatsApp OTP code'
         });
@@ -336,7 +338,21 @@ const verifyMobileOtpController = async (req, res) => {
       });
     }
 
-    // Default flow: Try Message Central SMS OTP verification
+    // Enforce strict channel binding for SMS verification (reject WhatsApp OTPs without consuming them)
+    const smsMismatch = checkOtpChannelMismatch(cleanPhone, 'SMS');
+    if (smsMismatch.mismatch) {
+      return res.status(400).json({
+        success: false,
+        verified: false,
+        valid: false,
+        channel: 'mobile_sms',
+        code: smsMismatch.code,
+        error: smsMismatch.reason,
+        message: smsMismatch.reason
+      });
+    }
+
+    // Default flow: Message Central SMS OTP verification (no cross-channel fallback)
     try {
       const result = await verifyCentralOTP(cleanPhone, cleanOtp, countryCode, verificationId);
 
@@ -355,23 +371,6 @@ const verifyMobileOtpController = async (req, res) => {
         data: result
       });
     } catch (smsError) {
-      // Fallback: If verification with Message Central fails or verificationId was omitted,
-      // check if a valid WhatsApp OTP code was generated and stored in memory!
-      const fallbackResult = verifyOTP(cleanPhone, cleanOtp);
-      if (fallbackResult && fallbackResult.valid) {
-        resetCooldown(cleanPhone);
-        return res.status(200).json({
-          success: true,
-          verified: true,
-          valid: true,
-          channel: 'whatsapp',
-          provider: 'whatsapp_cloud_api',
-          message: 'WhatsApp OTP verified successfully',
-          phone: cleanPhone,
-          phone_number: cleanPhone
-        });
-      }
-
       console.error('verifyMobileOtpController error:', smsError.message || smsError);
       return res.status(400).json({
         success: false,

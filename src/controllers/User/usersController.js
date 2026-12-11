@@ -1,5 +1,5 @@
 const { query } = require('../../models/db');
-const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP, normalizePhone } = require('../../utils/auth');
+const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP, normalizePhone, recordOtpChannelDispatch, checkOtpChannelMismatch } = require('../../utils/auth');
 const { formatISTISO } = require('../../utils/time');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../../services/whatsappService');
@@ -82,7 +82,7 @@ async function sendOtp(req, res) {
     // Option A: WhatsApp OTP
     if (channel === 'whatsapp') {
       try {
-        const generatedCode = generateOTP(cleanTarget);
+        const generatedCode = generateOTP(cleanTarget, { channel: 'WHATSAPP' });
         const waResult = await sendWhatsAppOtp(cleanTarget, generatedCode, { countryCode: country_code || countryCode });
         const cooldownInfo = recordOtpSent(cleanTarget);
 
@@ -112,6 +112,7 @@ async function sendOtp(req, res) {
     // Option B: Message Central SMS OTP (Default)
     const otpLength = Number(req.body.otp_length || req.body.otpLength || 6);
     const centralResult = await sendCentralOTP(cleanTarget, country_code || countryCode, 'SMS', otpLength);
+    recordOtpChannelDispatch(cleanTarget, 'SMS', { verificationId: centralResult.verificationId });
 
     // Record progressive cooldown entry upon successful dispatch
     const cooldownInfo = recordOtpSent(cleanTarget);
@@ -332,12 +333,14 @@ async function verifyOtp(req, res) {
     }
 
     if (channel === 'whatsapp') {
-      const verifyResult = verifyOTP(target, cleanOtp);
+      const verifyResult = verifyOTP(target, cleanOtp, { expectedChannel: 'WHATSAPP' });
       if (!verifyResult || !verifyResult.valid) {
         return res.status(400).json({
           success: false,
           valid: false,
           channel: 'whatsapp',
+          ...(verifyResult?.code ? { code: verifyResult.code } : {}),
+          error: verifyResult?.reason || 'Invalid or expired WhatsApp OTP code',
           message: verifyResult?.reason || 'Invalid or expired WhatsApp OTP code'
         });
       }
@@ -349,6 +352,18 @@ async function verifyOtp(req, res) {
         channel: 'whatsapp',
         provider: 'whatsapp_cloud_api',
         phone_number: target
+      });
+    }
+
+    const smsMismatch = checkOtpChannelMismatch(target, 'SMS');
+    if (smsMismatch.mismatch) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        channel: 'mobile_sms',
+        code: smsMismatch.code,
+        error: smsMismatch.reason,
+        message: smsMismatch.reason
       });
     }
 
@@ -368,19 +383,6 @@ async function verifyOtp(req, res) {
         phone_number: target
       });
     } catch (err) {
-      // Fallback check against in-memory WhatsApp OTP
-      const fallbackResult = verifyOTP(target, cleanOtp);
-      if (fallbackResult && fallbackResult.valid) {
-        resetCooldown(target);
-        return res.status(200).json({
-          success: true,
-          message: 'OTP verified successfully',
-          valid: true,
-          channel: 'whatsapp',
-          provider: 'whatsapp_cloud_api',
-          phone_number: target
-        });
-      }
       console.error('❌ [MESSAGE CENTRAL VERIFY ERROR]:', err.message);
       return res.status(400).json({
         success: false,
@@ -421,11 +423,24 @@ async function loginUser(req, res) {
 
       if (channel === 'whatsapp') {
         console.log(`🔐 [LOGIN ATTEMPT] Authenticating ${userPhone} via WhatsApp OTP`);
-        const verifyRes = verifyOTP(userPhone, loginOtp);
+        const verifyRes = verifyOTP(userPhone, loginOtp, { expectedChannel: 'WHATSAPP' });
         if (!verifyRes || !verifyRes.valid) {
-          return res.status(400).json({ error: verifyRes?.reason || 'Invalid or expired WhatsApp OTP code. Please enter the correct verification code.' });
+          return res.status(400).json({
+            success: false,
+            ...(verifyRes?.code ? { code: verifyRes.code } : {}),
+            error: verifyRes?.reason || 'Invalid or expired WhatsApp OTP code. Please enter the correct verification code.'
+          });
         }
       } else {
+        const smsMismatch = checkOtpChannelMismatch(userPhone, 'SMS');
+        if (smsMismatch.mismatch) {
+          return res.status(400).json({
+            success: false,
+            code: smsMismatch.code,
+            error: smsMismatch.reason
+          });
+        }
+
         console.log(`🔐 [LOGIN ATTEMPT] Authenticating ${userPhone} via Message Central OTP`);
         try {
           const verifyRes = await verifyCentralOTP(userPhone, loginOtp, null, verId);
@@ -433,11 +448,7 @@ async function loginUser(req, res) {
             return res.status(400).json({ error: 'Invalid or expired OTP code. Please enter the correct verification code.' });
           }
         } catch (otpErr) {
-          // Fallback check against in-memory WhatsApp OTP
-          const fallbackRes = verifyOTP(userPhone, loginOtp);
-          if (!fallbackRes || !fallbackRes.valid) {
-            return res.status(400).json({ error: otpErr.message || 'Invalid or expired OTP code.' });
-          }
+          return res.status(400).json({ error: otpErr.message || 'Invalid or expired OTP code.' });
         }
       }
     } else if (password) {
