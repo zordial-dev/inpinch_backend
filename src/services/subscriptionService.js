@@ -648,7 +648,8 @@ class SubscriptionService {
       `SELECT s.*, v.store_name, v.status as vendor_status 
        FROM subscriptions s 
        JOIN vendors v ON s.vendor_id = v.vendor_id 
-       WHERE s.cashfree_order_id = ? OR s.transaction_id = ? OR s.transaction_id LIKE ? 
+       WHERE (s.cashfree_order_id = ? OR s.transaction_id = ? OR s.transaction_id LIKE ?)
+         AND UPPER(COALESCE(s.status, '')) = 'ACTIVE'
        ORDER BY s.subscription_id DESC LIMIT 1`,
       [orderId, orderId, `%${orderId}%`]
     );
