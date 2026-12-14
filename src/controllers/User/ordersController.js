@@ -365,20 +365,15 @@ async function createOrder(req, res) {
       return res.status(400).json({ error: 'Missing required order fields or items array' });
     }
 
-    // Enforce active vendor subscription: users cannot place orders with a merchant whose subscription is inactive, expired, pending, or unpaid
-    const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    const subCheck = await query(
-      `SELECT subscription_id, status, TO_CHAR(end_date, 'YYYY-MM-DD') as end_date 
-       FROM subscriptions 
-       WHERE vendor_id = ? AND UPPER(status) = 'ACTIVE' AND end_date >= ?
-       ORDER BY end_date DESC, subscription_id DESC LIMIT 1`,
-      [vendor_id, todayStr]
-    );
-    if (!subCheck.rows || subCheck.rows.length === 0) {
+    // Enforce centralized order receiving eligibility (active merchant + active non-expired subscription)
+    const subscriptionService = require('../../services/subscriptionService');
+    const orderEligibility = await subscriptionService.checkOrderReceivingEligibility(vendor_id);
+    if (!orderEligibility.eligible) {
       return res.status(403).json({
         success: false,
-        error: 'Cannot place order: This merchant is currently not eligible to accept orders because their subscription is inactive or pending. Please order from an active merchant.',
-        code: 'MERCHANT_SUBSCRIPTION_INACTIVE',
+        error: orderEligibility.message,
+        message: orderEligibility.message,
+        code: orderEligibility.code || 'MERCHANT_SUBSCRIPTION_REQUIRED',
         order_eligible: false,
         subscription_active: false
       });
@@ -1814,8 +1809,15 @@ async function validateCartStock(req, res) {
       });
     }
 
-    // Evaluate cart payment eligibility & checkout Bill Summary for checkout UI
+    // Evaluate cart payment eligibility & multi-merchant subscription order eligibility
     const targetVendorId = req.body.vendor_id || req.body.vendorId || validationResults[0]?.vendor_id || null;
+    const allVendorIds = Array.from(new Set([
+      ...(targetVendorId ? [Number(targetVendorId)] : []),
+      ...validationResults.map((r) => Number(r.vendor_id)).filter((id) => id > 0 && !isNaN(id))
+    ]));
+    const subscriptionService = require('../../services/subscriptionService');
+    const multiEligibility = await subscriptionService.checkMultiMerchantOrderEligibility(allVendorIds);
+
     const cartEligibility = await checkOrderPaymentEligibility({
       vendor_id: targetVendorId,
       items: validationResults
@@ -1837,11 +1839,17 @@ async function validateCartStock(req, res) {
       outstandingCancellationCharge: 0
     }).catch(() => null);
 
+    const finalCanFulfill = allCanFulfill && multiEligibility.eligible;
     return res.status(200).json({
       success: true,
-      can_fulfill: allCanFulfill,
-      valid: allCanFulfill,
-      message: allCanFulfill ? 'All items are in stock and available for order' : 'Some items exceed available stock or are out of stock',
+      can_fulfill: finalCanFulfill,
+      valid: finalCanFulfill,
+      order_eligible: multiEligibility.eligible,
+      ineligible_merchants: multiEligibility.ineligible_merchants,
+      ...(multiEligibility.eligible ? {} : { code: 'MERCHANT_SUBSCRIPTION_REQUIRED' }),
+      message: !multiEligibility.eligible
+        ? 'This store is currently unable to accept orders.'
+        : (allCanFulfill ? 'All items are in stock and available for order' : 'Some items exceed available stock or are out of stock'),
       payment_eligibility: cartEligibility,
       is_online_eligible: Boolean(cartEligibility?.is_online_eligible),
       eligible_methods: cartEligibility?.eligible_methods || ['COD'],
@@ -1870,6 +1878,8 @@ async function getCheckoutSummary(req, res) {
     const customerPhone = body.customer_phone || body.phone || req.user?.phone || null;
 
     let itemSubtotal = 0;
+    const cartVendorIds = [];
+    if (vendorId) cartVendorIds.push(Number(vendorId));
     if (Array.isArray(items) && items.length > 0) {
       for (const item of items) {
         const rawItemId = item.item_id || item.itemId || item.id;
@@ -1883,6 +1893,7 @@ async function getCheckoutSummary(req, res) {
         }
         const dbItem = itemRes.rows[0];
         if (!vendorId) vendorId = dbItem.vendor_id;
+        if (dbItem.vendor_id) cartVendorIds.push(Number(dbItem.vendor_id));
         itemSubtotal += Math.round(Number(dbItem.price || 0) * 100) / 100 * qty;
       }
       itemSubtotal = Math.round(itemSubtotal * 100) / 100;
@@ -1890,6 +1901,21 @@ async function getCheckoutSummary(req, res) {
       itemSubtotal = Math.max(0, Number(body.item_subtotal ?? body.subtotal ?? body.order_amount) || 0);
     } else {
       return res.status(400).json({ success: false, error: 'items array or item_subtotal is required.' });
+    }
+
+    if (cartVendorIds.length > 0) {
+      const subscriptionService = require('../../services/subscriptionService');
+      const multiElig = await subscriptionService.checkMultiMerchantOrderEligibility(cartVendorIds);
+      if (!multiElig.eligible) {
+        return res.status(403).json({
+          success: false,
+          code: 'MERCHANT_SUBSCRIPTION_REQUIRED',
+          error: 'This store is currently unable to accept orders.',
+          message: 'This store is currently unable to accept orders.',
+          order_eligible: false,
+          ineligible_merchants: multiElig.ineligible_merchants
+        });
+      }
     }
 
     let deliveryCharge = 0;

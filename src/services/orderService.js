@@ -12,28 +12,16 @@ class OrderService {
   async createOrder({ customer_name, phone_number, address, vendor_id, items, remarks = '', coupon_code = null }) {
     const { couponService } = require('./couponService');
     const orderResult = await withTransaction(async (txQuery) => {
-      // 1. Verify Vendor exists and is ACTIVE
-      const vendorRes = await txQuery(`SELECT vendor_id, status, store_name FROM vendors WHERE vendor_id = ?`, [vendor_id]);
-      if (vendorRes.rows.length === 0) {
-        throw new Error('Vendor not found');
-      }
-      if (vendorRes.rows[0].status && String(vendorRes.rows[0].status).toUpperCase() !== 'ACTIVE') {
-        throw new Error('Vendor is currently not active');
-      }
-
-      // 1b. Verify Vendor has an ACTIVE subscription
-      const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-      const subRes = await txQuery(
-        `SELECT subscription_id FROM subscriptions 
-         WHERE vendor_id = ? AND UPPER(status) = 'ACTIVE' AND end_date >= ?
-         LIMIT 1`,
-        [vendor_id, todayStr]
-      );
-      if (!subRes.rows || subRes.rows.length === 0) {
-        const err = new Error('Merchant is not eligible to receive orders: Subscription is inactive, expired, or pending');
-        err.code = 'MERCHANT_SUBSCRIPTION_INACTIVE';
+      // 1. Centralized Order Receiving Eligibility Check (Active Vendor + Active Non-Expired Subscription)
+      const subscriptionService = require('./subscriptionService');
+      const elig = await subscriptionService.checkOrderReceivingEligibility(vendor_id, txQuery);
+      if (!elig.eligible) {
+        const err = new Error(elig.message || 'This store is currently unable to accept orders.');
+        err.code = elig.code || 'MERCHANT_SUBSCRIPTION_REQUIRED';
+        err.statusCode = 403;
         throw err;
       }
+      const vendorRes = await txQuery(`SELECT vendor_id, status, store_name FROM vendors WHERE vendor_id = ?`, [vendor_id]);
 
       // 2. Fetch all requested items from DB to perform authoritative price calculation & stock checks
       const itemIds = items.map(i => i.item_id);

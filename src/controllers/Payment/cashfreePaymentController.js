@@ -175,20 +175,17 @@ async function createOrderPaymentSession(req, res) {
       });
     }
 
-    // 2a. Subscription Guard: Validate that vendor has an active subscription to receive customer orders
+    // 2a. Centralized Order Receiving Eligibility Guard (Active Vendor + Active Non-Expired Subscription)
     if (targetVendorId) {
-      const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-      const subCheck = await query(
-        `SELECT subscription_id FROM subscriptions 
-         WHERE vendor_id = ? AND UPPER(status) = 'ACTIVE' AND end_date >= ?
-         LIMIT 1`,
-        [targetVendorId, todayStr]
-      );
-      if (!subCheck.rows || subCheck.rows.length === 0) {
+      const subscriptionService = require('../../services/subscriptionService');
+      const elig = await subscriptionService.checkOrderReceivingEligibility(targetVendorId);
+      if (!elig.eligible) {
         return res.status(403).json({
           success: false,
-          error: 'Cannot initiate payment: This merchant is currently not eligible to receive orders because their subscription is inactive or pending.',
-          code: 'MERCHANT_SUBSCRIPTION_INACTIVE',
+          error: elig.message || 'This store is currently unable to accept orders.',
+          message: elig.message || 'This store is currently unable to accept orders.',
+          code: elig.code || 'MERCHANT_SUBSCRIPTION_REQUIRED',
+          order_eligible: false,
           subscription_active: false
         });
       }
