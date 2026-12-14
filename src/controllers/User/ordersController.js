@@ -409,7 +409,9 @@ async function createOrder(req, res) {
     const waPhone = cleanWaDigits.length === 10 ? `91${cleanWaDigits}` : (cleanWaDigits.length === 11 && cleanWaDigits.startsWith('0') ? `91${cleanWaDigits.slice(1)}` : cleanWaDigits);
 
     const orderId = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
-    const createdAt = formatISTISO();
+    const nowUtc = new Date();
+    const nowUtcIso = nowUtc.toISOString();
+    const createdAt = formatISTISO(nowUtc);
     const populatedItems = [];
     let subtotal = 0;
 
@@ -675,10 +677,10 @@ async function createOrder(req, res) {
           orderStatus,
           paymentStatus,
           paymentMethod,
-          zeroPayableViaCoupon ? createdAt : null,
+          zeroPayableViaCoupon ? nowUtcIso : null,
           rawPhone || null,
           finalDeliveryAddress,
-          createdAt,
+          nowUtcIso,
           resolvedCustomerName,
           rawRemarks
         ]
