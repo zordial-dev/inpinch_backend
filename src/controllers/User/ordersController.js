@@ -2172,7 +2172,7 @@ async function trackOrderByToken(req, res) {
       });
     }
 
-    const whereParams = [verified.orderId];
+    const whereParams = [String(verified.orderId)];
     let sql = `
       SELECT o.order_id, o.user_id, o.vendor_id, o.status, o.payment_method, o.payment_status,
              o.total_amount, o.subtotal_amount, o.discount_amount, o.coupon_code,
@@ -2180,7 +2180,7 @@ async function trackOrderByToken(req, res) {
              v.store_name, v.city AS store_city, v.area AS store_area
       FROM orders o
       LEFT JOIN vendors v ON o.vendor_id = v.vendor_id
-      WHERE o.order_id = ?
+      WHERE CAST(o.order_id AS TEXT) = ?
     `;
     if (verified.userId) {
       sql += ` AND CAST(o.user_id AS TEXT) = ?`;
@@ -2209,8 +2209,8 @@ async function trackOrderByToken(req, res) {
     return res.status(200).json({
       success: true,
       data: {
-        order_id: Number(o.order_id),
-        order_number: `#ORD-${o.order_id}`,
+        order_id: /^\d+$/.test(String(o.order_id)) ? Number(o.order_id) : String(o.order_id),
+        order_number: String(o.order_id).startsWith('ORD-') ? `#${o.order_id}` : `#ORD-${o.order_id}`,
         status: o.status,
         payment_method: o.payment_method,
         payment_status: o.payment_status,

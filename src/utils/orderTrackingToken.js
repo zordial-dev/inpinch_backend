@@ -23,9 +23,9 @@ function getWebsiteBaseUrl() {
 }
 
 function generateOrderTrackingToken({ orderId, userId = '', ttlDays = DEFAULT_TRACKING_TTL_DAYS, ttlSeconds = null }) {
-  const cleanOrderId = Number(orderId);
-  if (!cleanOrderId || isNaN(cleanOrderId)) {
-    throw new Error('Valid numeric orderId is required to generate tracking token');
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId) {
+    throw new Error('Valid orderId is required to generate tracking token');
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -88,7 +88,7 @@ function verifyOrderTrackingToken(token) {
     }
     return {
       valid: true,
-      orderId: Number(decoded.oid),
+      orderId: String(decoded.oid),
       userId: String(decoded.uid || '')
     };
   } catch {
