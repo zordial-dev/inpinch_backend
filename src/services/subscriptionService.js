@@ -1482,23 +1482,57 @@ class SubscriptionService {
     const currentProducts = parseInt(countRes.rows?.[0]?.total || 0, 10);
 
     const subscription = (subRes.rows && subRes.rows[0]) || null;
+
+    // Unsubscribed merchants can still add/manage products up to the Basic cap (20 products),
+    // but cannot receive orders until they subscribe.
+    const DEFAULT_UNSUBSCRIBED_PRODUCT_LIMIT = 20;
+
     if (!subscription) {
+      const limit = DEFAULT_UNSUBSCRIBED_PRODUCT_LIMIT;
+      const allowed = currentProducts < limit;
+      let upgradePlan = null;
+      if (!allowed) {
+        const upgRes = await exec(
+          `SELECT plan_id, plan_code, name, description, price, duration_days,
+                  COALESCE(billing_interval, billing_cycle, 'MONTHLY') as billing_interval,
+                  max_products, is_unlimited_products
+           FROM plans
+           WHERE is_active = TRUE AND (is_unlimited_products = TRUE OR max_products > ?)
+           ORDER BY price ASC, plan_id ASC LIMIT 1`,
+          [limit]
+        );
+        if (upgRes.rows?.[0]) {
+          const up = upgRes.rows[0];
+          upgradePlan = {
+            plan_id: Number(up.plan_id),
+            plan_code: up.plan_code,
+            name: up.name,
+            description: up.description,
+            price: Number(up.price),
+            duration_days: Number(up.duration_days),
+            billing_interval: String(up.billing_interval || 'MONTHLY').toUpperCase(),
+            max_products: up.max_products !== null && up.max_products !== undefined ? Number(up.max_products) : null,
+            is_unlimited_products: Boolean(up.is_unlimited_products)
+          };
+        }
+      }
       return {
         vendor_id: vId,
-        allowed: false,
-        reason: 'NO_ACTIVE_SUBSCRIPTION',
+        allowed,
+        reason: allowed ? 'OK' : 'PRODUCT_LIMIT_REACHED',
         has_active_subscription: false,
+        can_receive_orders: false,
         subscription_status: 'NONE',
         plan_id: null,
         plan_code: null,
         plan_name: null,
         plan_price: null,
-        max_products: 0,
+        max_products: limit,
         is_unlimited_products: false,
         current_products: currentProducts,
-        remaining_products: 0,
-        upgrade_required: false,
-        upgrade_plan: null
+        remaining_products: Math.max(0, limit - currentProducts),
+        upgrade_required: !allowed,
+        upgrade_plan: upgradePlan
       };
     }
 
@@ -1507,28 +1541,57 @@ class SubscriptionService {
     const isExpired = daysLeft < 0 || subStatus === 'EXPIRED';
     const isActive = subStatus === 'ACTIVE' && !isExpired;
 
-    const isUnlimited = Boolean(subscription.is_unlimited_products);
+    const isUnlimited = isActive && Boolean(subscription.is_unlimited_products);
     const maxProducts = subscription.max_products !== null && subscription.max_products !== undefined
       ? Number(subscription.max_products)
       : null;
 
     if (!isActive) {
+      const limit = DEFAULT_UNSUBSCRIBED_PRODUCT_LIMIT;
+      const allowed = currentProducts < limit;
+      let upgradePlan = null;
+      if (!allowed) {
+        const upgRes = await exec(
+          `SELECT plan_id, plan_code, name, description, price, duration_days,
+                  COALESCE(billing_interval, billing_cycle, 'MONTHLY') as billing_interval,
+                  max_products, is_unlimited_products
+           FROM plans
+           WHERE is_active = TRUE AND (is_unlimited_products = TRUE OR max_products > ?)
+           ORDER BY price ASC, plan_id ASC LIMIT 1`,
+          [limit]
+        );
+        if (upgRes.rows?.[0]) {
+          const up = upgRes.rows[0];
+          upgradePlan = {
+            plan_id: Number(up.plan_id),
+            plan_code: up.plan_code,
+            name: up.name,
+            description: up.description,
+            price: Number(up.price),
+            duration_days: Number(up.duration_days),
+            billing_interval: String(up.billing_interval || 'MONTHLY').toUpperCase(),
+            max_products: up.max_products !== null && up.max_products !== undefined ? Number(up.max_products) : null,
+            is_unlimited_products: Boolean(up.is_unlimited_products)
+          };
+        }
+      }
       return {
         vendor_id: vId,
-        allowed: false,
-        reason: isExpired ? 'SUBSCRIPTION_EXPIRED' : 'NO_ACTIVE_SUBSCRIPTION',
+        allowed,
+        reason: allowed ? 'OK' : 'PRODUCT_LIMIT_REACHED',
         has_active_subscription: false,
+        can_receive_orders: false,
         subscription_status: isExpired ? 'EXPIRED' : subStatus,
         plan_id: subscription.plan_id ? Number(subscription.plan_id) : null,
         plan_code: subscription.plan_code || null,
         plan_name: subscription.plan_table_name || subscription.plan_name || null,
         plan_price: Number(subscription.plan_price || subscription.original_price || 0),
-        max_products: maxProducts,
-        is_unlimited_products: isUnlimited,
+        max_products: limit,
+        is_unlimited_products: false,
         current_products: currentProducts,
-        remaining_products: 0,
-        upgrade_required: false,
-        upgrade_plan: null
+        remaining_products: Math.max(0, limit - currentProducts),
+        upgrade_required: !allowed,
+        upgrade_plan: upgradePlan
       };
     }
 
@@ -1783,6 +1846,106 @@ class SubscriptionService {
       can_view_customer_leads: true,
       upgrade_required: false,
       eligible_plans: eligiblePlans
+    };
+  }
+
+  /**
+   * 9d. CENTRALIZED ORDER RECEIVING ELIGIBILITY CHECK
+   * Verifies:
+   *  1. Merchant exists and account/store status is ACTIVE (not DELETED/SUSPENDED/BLOCKED/PENDING)
+   *  2. Merchant has an ACTIVE, non-expired subscription
+   */
+  async checkOrderReceivingEligibility(vendorId, txQuery = null) {
+    const exec = txQuery || query;
+    const vId = Number(vendorId);
+    if (!vId || isNaN(vId)) {
+      return {
+        vendor_id: null,
+        eligible: false,
+        code: 'MERCHANT_SUBSCRIPTION_REQUIRED',
+        message: 'This store is currently unable to accept orders.'
+      };
+    }
+
+    const vRes = await exec(
+      `SELECT vendor_id, store_name, status FROM vendors WHERE vendor_id = ? LIMIT 1`,
+      [vId]
+    );
+    if (!vRes.rows || vRes.rows.length === 0) {
+      return {
+        vendor_id: vId,
+        store_name: null,
+        eligible: false,
+        code: 'MERCHANT_NOT_FOUND',
+        message: 'This store is currently unable to accept orders.'
+      };
+    }
+
+    const vendor = vRes.rows[0];
+    if (String(vendor.status || '').toUpperCase() !== 'ACTIVE') {
+      return {
+        vendor_id: vId,
+        store_name: vendor.store_name || 'InPinch Store',
+        eligible: false,
+        code: 'MERCHANT_SUBSCRIPTION_REQUIRED',
+        message: 'This store is currently unable to accept orders.'
+      };
+    }
+
+    const todayStr = this.getTodayIST();
+    const subRes = await exec(
+      `SELECT subscription_id, status, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date
+       FROM subscriptions
+       WHERE vendor_id = ? AND UPPER(status) = 'ACTIVE' AND end_date >= ?
+       ORDER BY end_date DESC, subscription_id DESC
+       LIMIT 1`,
+      [vId, todayStr]
+    );
+
+    if (!subRes.rows || subRes.rows.length === 0) {
+      return {
+        vendor_id: vId,
+        store_name: vendor.store_name || 'InPinch Store',
+        eligible: false,
+        code: 'MERCHANT_SUBSCRIPTION_REQUIRED',
+        message: 'This store is currently unable to accept orders.'
+      };
+    }
+
+    return {
+      vendor_id: vId,
+      store_name: vendor.store_name || 'InPinch Store',
+      eligible: true,
+      code: 'OK',
+      message: 'Store is eligible to accept orders.'
+    };
+  }
+
+  /**
+   * Checks order receiving eligibility for each distinct merchant in a cart.
+   */
+  async checkMultiMerchantOrderEligibility(vendorIds = [], txQuery = null) {
+    const uniqueIds = Array.from(
+      new Set((vendorIds || []).map((id) => Number(id)).filter((id) => id > 0 && !isNaN(id)))
+    );
+
+    const results = await Promise.all(
+      uniqueIds.map((id) => this.checkOrderReceivingEligibility(id, txQuery))
+    );
+
+    const ineligible_merchants = results
+      .filter((r) => !r.eligible)
+      .map((r) => ({
+        vendor_id: r.vendor_id,
+        store_name: r.store_name,
+        code: r.code,
+        message: r.message
+      }));
+
+    return {
+      eligible: ineligible_merchants.length === 0,
+      eligible_vendor_ids: results.filter((r) => r.eligible).map((r) => r.vendor_id),
+      ineligible_merchants
     };
   }
 
