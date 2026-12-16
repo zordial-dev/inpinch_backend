@@ -868,22 +868,7 @@ async function loginVendor(req, res) {
 
     const vendorPublicId = v.public_id || ('vnd@' + String(v.vendor_id).padStart(4, '0'));
 
-    // Non-blocking Login Security Alert Email
-    const vendorEmail = v.email || (req.body.email ? String(req.body.email).trim() : null);
-    if (vendorEmail && vendorEmail.includes('@') && !vendorEmail.endsWith('.internal')) {
-      const { sendLoginAlertEmail } = require('../../services/emailService');
-      const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress;
-      const userAgent = req.headers['user-agent'] || 'Vendor Portal App';
-      sendLoginAlertEmail({
-        to: vendorEmail,
-        name: v.vendor_name || v.owner_name,
-        role: 'vendor',
-        store_name: v.store_name,
-        loginMethod: 'Password',
-        ipAddress: clientIp,
-        userAgent
-      }).catch(err => console.warn('[Vendor Login Email Warning]:', err.message));
-    }
+    // Login notification emails disabled for Merchant password logins.
 
     const vendorData = {
       merchant_id: Number(v.vendor_id),
@@ -1350,22 +1335,7 @@ async function loginVendorWithOtp(req, res) {
 
     const vendorPublicId = v.public_id || ('vnd@' + String(v.vendor_id).padStart(4, '0'));
 
-    // Non-blocking Login Security Alert Email
-    const vendorEmail = v.email || (req.body.email ? String(req.body.email).trim() : null);
-    if (vendorEmail && vendorEmail.includes('@') && !vendorEmail.endsWith('.internal')) {
-      const { sendLoginAlertEmail } = require('../../services/emailService');
-      const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress;
-      const userAgent = req.headers['user-agent'] || 'Vendor Portal App';
-      sendLoginAlertEmail({
-        to: vendorEmail,
-        name: v.vendor_name || v.owner_name,
-        role: 'vendor',
-        store_name: v.store_name,
-        loginMethod: 'OTP (Message Central)',
-        ipAddress: clientIp,
-        userAgent
-      }).catch(err => console.warn('[Vendor OTP Login Email Warning]:', err.message));
-    }
+    // Login notification emails disabled for Merchant OTP logins.
 
     const vendorOtpData = {
       ...v,

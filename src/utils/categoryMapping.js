@@ -108,6 +108,8 @@ const CATEGORY_ALIASES = {
     'ac cleaning & repair',
     'ac-repair',
     'ac repair',
+    'ac repair & servicing',
+    'ac repair and servicing',
     'ac service',
     'ac-service',
     'ac cleaning',

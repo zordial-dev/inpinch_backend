@@ -7,6 +7,21 @@ const { sendEmail } = require('../services/emailService');
 const { otpTemplate } = require('../templates/emailTemplates');
 const { checkCooldown, recordOtpSent, resetCooldown, getCooldownStatus } = require('../utils/otpCooldown');
 
+function isUserDeleted(user) {
+  if (!user) return false;
+  const statusLower = String(user.status || '').trim().toLowerCase();
+  return user.is_deleted === true || user.is_active === false || Boolean(user.deleted_at) || statusLower === 'deleted';
+}
+
+function pickPreferredUserRow(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const activeRows = rows.filter(r => !isUserDeleted(r));
+  if (activeRows.length > 0) {
+    return activeRows.find(r => !String(r.user_id).startsWith('usr_v_')) || activeRows[0];
+  }
+  return rows.find(r => !String(r.user_id).startsWith('usr_v_')) || rows[0];
+}
+
 /**
  * Helper: Searches database for account by phone number.
  */
@@ -44,7 +59,7 @@ async function findAccountByPhone(phone, targetRole = null) {
       [cleanTarget, cleanedDigits, last10, `%${last10}`, last10, last10]
     ).catch(() => ({ rows: [] }));
     if (userRes.rows && userRes.rows.length > 0) {
-      user = userRes.rows.find(r => !String(r.user_id).startsWith('usr_v_')) || userRes.rows[0];
+      user = pickPreferredUserRow(userRes.rows);
     }
 
     // Fallback: If querying for user and not in users table, check if merchant exists with this phone
@@ -93,7 +108,7 @@ async function findAccountByEmail(email, targetRole = null) {
       [cleanEmail]
     ).catch(() => ({ rows: [] }));
     if (userRes.rows && userRes.rows.length > 0) {
-      user = userRes.rows[0];
+      user = pickPreferredUserRow(userRes.rows);
     }
   }
 
@@ -176,13 +191,13 @@ const sendMobileOtpController = async (req, res) => {
           label = 'vendor store account';
         }
       } else if (effectiveRole === 'user') {
-        // Dedicated resident customer account already exists (disallow duplicate user registration)
-        if (user && !String(user.user_id).startsWith('usr_v_')) {
+        // Dedicated active resident customer account already exists (disallow duplicate user registration)
+        if (user && !isUserDeleted(user) && !String(user.user_id).startsWith('usr_v_')) {
           isAlreadyRegistered = true;
           label = 'user account';
         }
       } else {
-        if (vendor && user && !String(user.user_id).startsWith('usr_v_')) {
+        if (vendor && user && !isUserDeleted(user) && !String(user.user_id).startsWith('usr_v_')) {
           isAlreadyRegistered = true;
           label = 'account';
         }
@@ -201,8 +216,17 @@ const sendMobileOtpController = async (req, res) => {
         });
       }
     } else {
+      if (effectiveRole !== 'vendor' && user && isUserDeleted(user)) {
+        return res.status(403).json({
+          success: false,
+          is_deleted: true,
+          code: 'ACCOUNT_DELETED',
+          error: 'Account has been deleted. Please register a new account.',
+          message: 'Account has been deleted. Please register a new account.'
+        });
+      }
       // Login or Default: ONLY registered phone numbers can receive OTP!
-      const canLogin = effectiveRole === 'vendor' ? !!vendor : (effectiveRole === 'user' ? !!(user || vendor) : accountExists);
+      const canLogin = effectiveRole === 'vendor' ? !!vendor : (effectiveRole === 'user' ? !!((user && !isUserDeleted(user)) || vendor) : accountExists);
       if (!canLogin) {
         const portalLabel = effectiveRole === 'vendor' ? 'vendor store ' : effectiveRole === 'user' ? 'user ' : '';
         console.log(`⚠️ [MOBILE OTP BLOCKED] Unregistered ${portalLabel}account "${cleanTarget}". Disallowing OTP send.`);
@@ -309,6 +333,24 @@ const verifyMobileOtpController = async (req, res) => {
 
     const cleanOtp = String(otp).trim();
     const cleanPhone = String(phone).trim();
+    const role = (req.body.role || req.body.portal || req.body.user_type || '').toLowerCase();
+    const mode = (req.body.purpose || req.body.type || req.body.mode || '').toLowerCase();
+    const isRegistrationIntent = mode === 'register' || mode === 'signup' || mode === 'check_register';
+
+    if (!isRegistrationIntent && role !== 'vendor') {
+      const { user: matchedUser } = await findAccountByPhone(cleanPhone, 'user');
+      if (matchedUser && isUserDeleted(matchedUser)) {
+        return res.status(403).json({
+          success: false,
+          verified: false,
+          valid: false,
+          is_deleted: true,
+          code: 'ACCOUNT_DELETED',
+          error: 'Account has been deleted. Please register a new account.',
+          message: 'Account has been deleted. Please register a new account.'
+        });
+      }
+    }
 
     // If channel is explicitly WhatsApp, verify using WhatsApp channel-bound store
     if (channel === 'whatsapp') {
@@ -452,12 +494,12 @@ const sendEmailOtpController = async (req, res) => {
           label = 'vendor store account';
         }
       } else if (role === 'user') {
-        if (user && !String(user.user_id).startsWith('usr_v_')) {
+        if (user && !isUserDeleted(user) && !String(user.user_id).startsWith('usr_v_')) {
           isAlreadyRegistered = true;
           label = 'user account';
         }
       } else {
-        if (vendor && user && !String(user.user_id).startsWith('usr_v_')) {
+        if (vendor && user && !isUserDeleted(user) && !String(user.user_id).startsWith('usr_v_')) {
           isAlreadyRegistered = true;
           label = 'account';
         }
@@ -472,8 +514,17 @@ const sendEmailOtpController = async (req, res) => {
         });
       }
     } else {
+      if (role !== 'vendor' && user && isUserDeleted(user)) {
+        return res.status(403).json({
+          success: false,
+          is_deleted: true,
+          code: 'ACCOUNT_DELETED',
+          error: 'Account has been deleted. Please register a new account.',
+          message: 'Account has been deleted. Please register a new account.'
+        });
+      }
       // Login or Default: ONLY registered emails can receive OTP!
-      const canLogin = role === 'vendor' ? !!vendor : (role === 'user' ? !!(user || vendor) : accountExists);
+      const canLogin = role === 'vendor' ? !!vendor : (role === 'user' ? !!((user && !isUserDeleted(user)) || vendor) : accountExists);
       if (!canLogin) {
         const portalLabel = role === 'vendor' ? 'vendor store ' : role === 'user' ? 'user ' : '';
         console.log(`⚠️ [EMAIL OTP BLOCKED] Unregistered ${portalLabel}account "${cleanEmail}". Disallowing OTP send.`);

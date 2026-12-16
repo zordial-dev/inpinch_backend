@@ -123,7 +123,7 @@ function requireVendor(req, res, next) {
  * Strictly permits resident users/customers (and platform admins for customer support/dispute resolution).
  * Strictly forbids vendors from accessing resident user private data using vendor credentials.
  */
-function requireUser(req, res, next) {
+async function requireUser(req, res, next) {
   ensureAuthenticated(req);
   if (!req.user) {
     return res.status(401).json({ success: false, error: 'Unauthorized: User authentication required. Please log in.' });
@@ -138,6 +138,32 @@ function requireUser(req, res, next) {
       success: false,
       error: 'Forbidden: Customer access required. Merchants cannot access customer panel with merchant credentials.'
     });
+  }
+
+  if (isUser && !isAdmin) {
+    const userId = req.user.user_id || req.user.id;
+    if (userId) {
+      try {
+        const { query } = require('../models/db');
+        const uRes = await query(
+          `SELECT status, is_deleted, is_active, deleted_at FROM users WHERE user_id = ? OR CAST(user_id AS TEXT) = ? LIMIT 1`,
+          [userId, String(userId)]
+        );
+        if (uRes.rows && uRes.rows.length > 0) {
+          const u = uRes.rows[0];
+          const st = String(u.status || '').trim().toLowerCase();
+          if (u.is_deleted === true || u.is_active === false || u.deleted_at || st === 'deleted') {
+            return res.status(401).json({
+              success: false,
+              is_deleted: true,
+              code: 'ACCOUNT_DELETED',
+              error: 'Account has been deleted. Please register a new account.',
+              message: 'Account has been deleted. Please register a new account.'
+            });
+          }
+        }
+      } catch (_) {}
+    }
   }
   next();
 }
