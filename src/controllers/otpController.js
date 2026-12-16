@@ -13,6 +13,17 @@ function isUserDeleted(user) {
   return user.is_deleted === true || user.is_active === false || Boolean(user.deleted_at) || statusLower === 'deleted';
 }
 
+function normalizeOtpRole(req) {
+  const raw = String(
+    req.body?.role || req.body?.portal || req.body?.user_type || req.body?.userType || req.body?.account_type || req.body?.accountType ||
+    req.query?.role || ''
+  ).trim().toLowerCase();
+  if (!raw) return '';
+  if (['vendor', 'merchant', 'seller', 'store', 'partner'].includes(raw)) return 'vendor';
+  if (['user', 'customer', 'resident'].includes(raw)) return 'user';
+  return raw;
+}
+
 function pickPreferredUserRow(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
   const activeRows = rows.filter(r => !isUserDeleted(r));
@@ -137,7 +148,7 @@ const sendMobileOtpController = async (req, res) => {
     const phone = req.body.phone || req.body.mobile || req.body.phone_number || req.body.identifier || req.body.number;
     const countryCode = req.body.country_code || req.body.countryCode || req.body.country || req.body.dial_code;
     const purpose = req.body.purpose || req.body.type || req.body.mode;
-    const role = (req.body.role || req.body.portal || req.body.user_type || '').toLowerCase();
+    const role = normalizeOtpRole(req);
 
     if (!phone) {
       return res.status(400).json({
@@ -340,7 +351,7 @@ const verifyMobileOtpController = async (req, res) => {
 
     const cleanOtp = String(otp).trim();
     const cleanPhone = String(phone).trim();
-    const role = (req.body.role || req.body.portal || req.body.user_type || '').toLowerCase();
+    const role = normalizeOtpRole(req);
     const mode = (req.body.purpose || req.body.type || req.body.mode || '').toLowerCase();
     const isRegistrationIntent = mode === 'register' || mode === 'signup' || mode === 'check_register';
 
@@ -456,7 +467,7 @@ const sendEmailOtpController = async (req, res) => {
     const email = req.body.email || req.body.to || req.body.recipient || req.body.identifier;
     const name = req.body.name || req.body.user_name || req.body.vendor_name || 'Valued User';
     const purpose = req.body.purpose || req.body.type || req.body.mode;
-    const role = (req.body.role || req.body.portal || req.body.user_type || '').toLowerCase();
+    const role = normalizeOtpRole(req);
 
     if (!email) {
       return res.status(400).json({
