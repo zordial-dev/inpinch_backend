@@ -62,7 +62,10 @@ async function sendOtp(req, res) {
     ).catch(() => ({ rows: [] }));
 
     const vendorRes = await query(
-      `SELECT vendor_id FROM vendors WHERE phone_number = ? OR phone_number = ? OR phone_number = ? OR phone_number LIKE ?`,
+      `SELECT vendor_id FROM vendors
+       WHERE (phone_number = ? OR phone_number = ? OR phone_number = ? OR phone_number LIKE ?)
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, cleanPhoneDigits, last10, `%${last10}`]
     ).catch(() => ({ rows: [] }));
 
@@ -229,16 +232,23 @@ async function checkAccountExists(req, res) {
     if (shouldCheckVendor) {
       if (isEmail) {
         vendorPromise = query(
-          `SELECT vendor_id, public_id, store_name, vendor_name, email, phone_number, status, vendor_type FROM vendors WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1`,
+          `SELECT vendor_id, public_id, store_name, vendor_name, email, phone_number, status, vendor_type
+           FROM vendors
+           WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+             AND deleted_at IS NULL
+             AND UPPER(COALESCE(status, '')) != 'DELETED'
+           LIMIT 1`,
           [rawTarget]
         ).catch(() => ({ rows: [] }));
       } else {
         vendorPromise = query(
           `SELECT vendor_id, public_id, store_name, vendor_name, email, phone_number, status, vendor_type 
            FROM vendors 
-           WHERE phone_number IN (${placeholders}) 
+           WHERE (phone_number IN (${placeholders}) 
               OR phone_number = ? 
-              OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?) 
+              OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?))
+             AND deleted_at IS NULL
+             AND UPPER(COALESCE(status, '')) != 'DELETED'
            LIMIT 1`,
           [...phoneCandidates, rawTarget, last10, last10]
         ).catch(() => ({ rows: [] }));
