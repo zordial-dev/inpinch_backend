@@ -36,11 +36,13 @@ async function findAccountByPhone(phone, targetRole = null) {
   if (!targetRole || targetRole === 'vendor') {
     const vendorRes = await query(
       `SELECT * FROM vendors 
-       WHERE phone_number = ? 
+       WHERE (phone_number = ? 
           OR phone_number = ? 
           OR phone_number = ? 
           OR phone_number LIKE ? 
-          OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?)`,
+          OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?))
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, cleanedDigits, last10, `%${last10}`, last10, last10]
     ).catch(() => ({ rows: [] }));
     if (vendorRes.rows && vendorRes.rows.length > 0) {
@@ -67,11 +69,13 @@ async function findAccountByPhone(phone, targetRole = null) {
     if (!user) {
       const vendorUserRes = await query(
         `SELECT * FROM vendors 
-         WHERE phone_number = ? 
+         WHERE (phone_number = ? 
             OR phone_number = ? 
             OR phone_number = ? 
             OR phone_number LIKE ? 
-            OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?)`,
+            OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?))
+           AND deleted_at IS NULL
+           AND UPPER(COALESCE(status, '')) != 'DELETED'`,
         [cleanTarget, cleanedDigits, last10, `%${last10}`, last10, last10]
       ).catch(() => ({ rows: [] }));
       if (vendorUserRes.rows && vendorUserRes.rows.length > 0) {
@@ -94,7 +98,10 @@ async function findAccountByEmail(email, targetRole = null) {
 
   if (!targetRole || targetRole === 'vendor') {
     const vendorRes = await query(
-      `SELECT * FROM vendors WHERE LOWER(email) = ?`,
+      `SELECT * FROM vendors
+       WHERE LOWER(email) = ?
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanEmail]
     ).catch(() => ({ rows: [] }));
     if (vendorRes.rows && vendorRes.rows.length > 0) {

@@ -212,10 +212,13 @@ async function registerVendor(req, res) {
       pan_number = gstin.substring(2, 12);
     }
 
-    // Check if vendor already exists
+    // Check if active/non-deleted vendor already exists
     const cleanPhone = phone_number.replace(/\D/g, '').slice(-10);
     const existingCheck = await query(
-      `SELECT * FROM vendors WHERE phone_number = ? OR phone_number LIKE ? OR LOWER(email) = LOWER(?)`,
+      `SELECT * FROM vendors
+       WHERE (phone_number = ? OR phone_number LIKE ? OR LOWER(email) = LOWER(?))
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [phone_number, `%${cleanPhone}`, email]
     );
 
