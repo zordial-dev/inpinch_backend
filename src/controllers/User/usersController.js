@@ -1,5 +1,20 @@
 const { query } = require('../../models/db');
-const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP, normalizePhone, recordOtpChannelDispatch, checkOtpChannelMismatch } = require('../../utils/auth');
+const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP, normalizePhone, recordOtpChannelDispatch, checkOtpChannelMismatch, revokeToken } = require('../../utils/auth');
+
+function isUserDeleted(user) {
+  if (!user) return false;
+  const statusLower = String(user.status || '').trim().toLowerCase();
+  return user.is_deleted === true || user.is_active === false || Boolean(user.deleted_at) || statusLower === 'deleted';
+}
+
+function pickPreferredUserRow(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const activeRows = rows.filter(r => !isUserDeleted(r));
+  if (activeRows.length > 0) {
+    return activeRows.find(r => !String(r.user_id).startsWith('usr_v_')) || activeRows[0];
+  }
+  return rows.find(r => !String(r.user_id).startsWith('usr_v_')) || rows[0];
+}
 const { formatISTISO } = require('../../utils/time');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../../services/whatsappService');
@@ -42,7 +57,7 @@ async function sendOtp(req, res) {
 
     // Verify user/vendor account existence in database
     const userRes = await query(
-      `SELECT user_id FROM users WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
+      `SELECT user_id, status, is_deleted, is_active, deleted_at FROM users WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
       [cleanTarget, cleanPhoneDigits, last10, `%${last10}`]
     ).catch(() => ({ rows: [] }));
 
@@ -51,9 +66,10 @@ async function sendOtp(req, res) {
       [cleanTarget, cleanPhoneDigits, last10, `%${last10}`]
     ).catch(() => ({ rows: [] }));
 
-    // Dedicated resident user account (not an auto-created vendor placeholder)
-    const hasDedicatedUser = userRes.rows && userRes.rows.some(r => !String(r.user_id).startsWith('usr_v_'));
-    const canLoginAsUser = (userRes.rows && userRes.rows.length > 0) || (vendorRes.rows && vendorRes.rows.length > 0);
+    const matchedUser = pickPreferredUserRow(userRes.rows);
+    // Dedicated resident user account (not an auto-created vendor placeholder and not deleted)
+    const hasDedicatedUser = userRes.rows && userRes.rows.some(r => !String(r.user_id).startsWith('usr_v_') && !isUserDeleted(r));
+    const canLoginAsUser = (matchedUser && !isUserDeleted(matchedUser)) || (!matchedUser && vendorRes.rows && vendorRes.rows.length > 0);
 
     if (isRegistrationIntent) {
       if (hasDedicatedUser) {
@@ -63,9 +79,17 @@ async function sendOtp(req, res) {
           error: 'An account with this mobile number already exists. Please log in instead.'
         });
       }
-    } else if (mode === 'login') {
-      // Explicit Login intent: Must verify account exists in DB before sending login OTP
-      if (!canLoginAsUser) {
+    } else {
+      if (matchedUser && isUserDeleted(matchedUser)) {
+        return res.status(403).json({
+          success: false,
+          is_deleted: true,
+          code: 'ACCOUNT_DELETED',
+          error: 'Account has been deleted. Please register a new account.',
+          message: 'Account has been deleted. Please register a new account.'
+        });
+      }
+      if (mode === 'login' && !canLoginAsUser) {
         console.log(`⚠️ [SEND OTP BLOCKED] Account "${cleanTarget}" not found in database. Disallowing login OTP.`);
         return res.status(404).json({
           success: false,
@@ -187,17 +211,16 @@ async function checkAccountExists(req, res) {
     if (shouldCheckUser) {
       if (isEmail) {
         userPromise = query(
-          `SELECT user_id, public_id, name, email, phone, status, society_id, society_name FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1`,
+          `SELECT user_id, public_id, name, email, phone, status, is_deleted, is_active, deleted_at, society_id, society_name FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))`,
           [rawTarget]
         ).catch(() => ({ rows: [] }));
       } else {
         userPromise = query(
-          `SELECT user_id, public_id, name, email, phone, status, society_id, society_name 
+          `SELECT user_id, public_id, name, email, phone, status, is_deleted, is_active, deleted_at, society_id, society_name 
            FROM users 
            WHERE phone IN (${placeholders}) 
               OR phone = ? 
-              OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone, '\\D', '', 'g'), 10) = ?) 
-           LIMIT 1`,
+              OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone, '\\D', '', 'g'), 10) = ?)`,
           [...phoneCandidates, rawTarget, last10, last10]
         ).catch(() => ({ rows: [] }));
       }
@@ -224,9 +247,9 @@ async function checkAccountExists(req, res) {
 
     // Execute queries concurrently in parallel for sub-millisecond response times
     const [userRes, vendorRes] = await Promise.all([userPromise, vendorPromise]);
-    if (userRes.rows && userRes.rows.length > 0) {
-      // Prioritize primary resident user account over vendor placeholder if both exist
-      user = userRes.rows.find(r => !String(r.user_id).startsWith('usr_v_')) || userRes.rows[0];
+    const preferredUser = pickPreferredUserRow(userRes.rows);
+    if (preferredUser && !isUserDeleted(preferredUser)) {
+      user = preferredUser;
     }
     if (vendorRes.rows && vendorRes.rows.length > 0) {
       vendor = vendorRes.rows[0];
@@ -330,6 +353,28 @@ async function verifyOtp(req, res) {
         success: false,
         message: 'Phone number and OTP code are required'
       });
+    }
+
+    const mode = String(req.body.purpose || req.body.type || req.body.mode || '').toLowerCase();
+    const isRegistrationIntent = mode === 'register' || mode === 'signup' || mode === 'check_register';
+    if (!isRegistrationIntent) {
+      const cleanDigits = target.replace(/[^0-9]/g, '');
+      const last10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : cleanDigits;
+      const userCheckRes = await query(
+        `SELECT user_id, status, is_deleted, is_active, deleted_at FROM users WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
+        [target, cleanDigits, last10, `%${last10}`]
+      ).catch(() => ({ rows: [] }));
+      const matchedUser = pickPreferredUserRow(userCheckRes.rows);
+      if (matchedUser && isUserDeleted(matchedUser)) {
+        return res.status(403).json({
+          success: false,
+          valid: false,
+          is_deleted: true,
+          code: 'ACCOUNT_DELETED',
+          error: 'Account has been deleted. Please register a new account.',
+          message: 'Account has been deleted. Please register a new account.'
+        });
+      }
     }
 
     if (channel === 'whatsapp') {
@@ -472,8 +517,8 @@ async function loginUser(req, res) {
       [userPhone, cleanPhoneDigits, last10, `%${last10}`, `+91${last10}`, `%${last10}`]
     );
 
-    // Prioritize dedicated resident user account over auto-created vendor placeholder
-    let user = (userRes.rows && userRes.rows.find(r => !String(r.user_id).startsWith('usr_v_'))) || userRes.rows?.[0];
+    // Prioritize active dedicated resident user account over auto-created vendor placeholder
+    let user = pickPreferredUserRow(userRes.rows);
 
     // Fallback: Check vendors table if mobile number not yet in users table (allows vendor to act as Resident User)
     if (!user) {
@@ -516,6 +561,15 @@ async function loginUser(req, res) {
       return res.status(404).json({
         exists: false,
         error: `No user account found with mobile number ${userPhone}. Please register your account first.`
+      });
+    }
+    if (isUserDeleted(user)) {
+      return res.status(403).json({
+        success: false,
+        is_deleted: true,
+        code: 'ACCOUNT_DELETED',
+        error: 'Account has been deleted. Please register a new account.',
+        message: 'Account has been deleted. Please register a new account.'
       });
     }
     const userStatusLower = String(user.status || 'active').toLowerCase();
@@ -564,21 +618,7 @@ async function loginUser(req, res) {
 
     const resolvedUserPublicId = user.public_id || (user.user_id?.startsWith('usr@') ? user.user_id : ('usr@' + String(user.user_id).slice(-4)));
 
-    // Non-blocking Login Security Alert Email
-    const userEmail = user.email || (req.body.email ? String(req.body.email).trim() : null);
-    if (userEmail && userEmail.includes('@') && !userEmail.endsWith('.internal')) {
-      const { sendLoginAlertEmail } = require('../../services/emailService');
-      const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress;
-      const userAgent = req.headers['user-agent'] || 'Resident Web/Mobile App';
-      sendLoginAlertEmail({
-        to: userEmail,
-        name: user.name,
-        role: 'user',
-        loginMethod: loginOtp ? 'OTP (Message Central)' : 'Password',
-        ipAddress: clientIp,
-        userAgent
-      }).catch(err => console.warn('[User Login Email Warning]:', err.message));
-    }
+    // Login notification emails disabled for Customer logins (OTP/registration/transactional emails unaffected).
 
     res.status(200).json({
       token: tokens.accessToken,
@@ -644,17 +684,17 @@ async function registerUser(req, res) {
     const last10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : cleanPhoneDigits;
 
     const existing = await query(
-      `SELECT user_id FROM users WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
+      `SELECT user_id, status, is_deleted, is_active, deleted_at FROM users WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
       [userPhone, cleanPhoneDigits, last10, `%${last10}`]
     );
 
-    // If an existing dedicated resident customer account is already registered, disallow duplicate
-    const dedicatedExisting = existing.rows && existing.rows.find(r => !String(r.user_id).startsWith('usr_v_'));
+    // If an existing active dedicated resident customer account is already registered, disallow duplicate
+    const dedicatedExisting = existing.rows && existing.rows.find(r => !String(r.user_id).startsWith('usr_v_') && !isUserDeleted(r));
     if (dedicatedExisting) {
       return res.status(400).json({ error: 'An account with this mobile number already exists' });
     }
 
-    const placeholderExisting = existing.rows && existing.rows.find(r => String(r.user_id).startsWith('usr_v_'));
+    const placeholderExisting = existing.rows && existing.rows.find(r => String(r.user_id).startsWith('usr_v_') && !isUserDeleted(r));
     const userId = placeholderExisting ? placeholderExisting.user_id : `usr_${Date.now().toString().slice(-6)}`;
     const publicId = await generateUniquePublicId('user', query);
     const pwdHash = password ? await hashPassword(password) : await hashPassword('UserDefaultPass123!');
@@ -963,6 +1003,15 @@ async function getUserProfile(req, res) {
     }
 
     const user = userRes.rows[0];
+    if (isUserDeleted(user)) {
+      return res.status(403).json({
+        success: false,
+        is_deleted: true,
+        code: 'ACCOUNT_DELETED',
+        error: 'Account has been deleted. Please register a new account.',
+        message: 'Account has been deleted. Please register a new account.'
+      });
+    }
     const userStrikes = Number(user.strikes || 0);
     const statusLower = String(user.status || 'active').toLowerCase();
     const isBlocked = statusLower === 'blocked' || statusLower === 'suspended' || userStrikes >= 3;
@@ -1317,22 +1366,30 @@ async function deleteAccount(req, res) {
     const userToDelete = findRes.rows[0];
     const userIdStr = String(userToDelete.user_id);
 
-    // 1. Delete associated dependent records to avoid Foreign Key constraint errors
-    await query(`DELETE FROM enquiries WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`, [userToDelete.user_id, userIdStr]).catch(() => {});
-    await query(`DELETE FROM orders WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`, [userToDelete.user_id, userIdStr]).catch(() => {});
-    await query(`DELETE FROM push_tokens WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`, [userToDelete.user_id, userIdStr]).catch(() => {});
-    await query(`DELETE FROM user_strikes WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`, [userToDelete.user_id, userIdStr]).catch(() => {});
-
+    // Soft-delete user record so historical orders/enquiries remain intact and login/OTP/vendor-fallback are permanently blocked
     await query(
-      `DELETE FROM users 
+      `UPDATE users
+       SET is_deleted = TRUE,
+           is_active = FALSE,
+           deleted_at = CURRENT_TIMESTAMP,
+           status = 'DELETED'
        WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`,
       [userIdStr, userIdStr]
     );
+
+    await query(`DELETE FROM push_tokens WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`, [userToDelete.user_id, userIdStr]).catch(() => {});
+
+    const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      revokeToken(authHeader.split(' ')[1]);
+    }
 
     return res.status(200).json({
       success: true,
       message: `User account "${userToDelete.name || userToDelete.user_id}" deleted successfully.`,
       user_id: userIdStr,
+      is_deleted: true,
+      is_active: false,
       deleted_at: new Date().toISOString()
     });
   } catch (err) {
