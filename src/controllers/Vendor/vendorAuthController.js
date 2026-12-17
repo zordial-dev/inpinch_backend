@@ -757,7 +757,9 @@ async function checkVendorPhone(req, res) {
     const result = await query(
       `SELECT vendor_id, public_id, store_name, vendor_name, email, phone_number, status 
        FROM vendors 
-       WHERE phone_number = ? OR phone_number = ? OR (LENGTH(?) >= 10 AND phone_number LIKE ?) OR LOWER(email) = LOWER(?) OR public_id = ?`,
+       WHERE (phone_number = ? OR phone_number = ? OR (LENGTH(?) >= 10 AND phone_number LIKE ?) OR LOWER(email) = LOWER(?) OR public_id = ?)
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, digitsOnly, last10, `%${last10}`, cleanTarget, cleanTarget]
     );
 
@@ -814,12 +816,14 @@ async function loginVendor(req, res) {
 
     const result = await query(
       `SELECT * FROM vendors 
-       WHERE LOWER(email) = LOWER(?) 
+       WHERE (LOWER(email) = LOWER(?) 
           OR phone_number = ? 
           OR phone_number = ? 
           OR (LENGTH(?) >= 10 AND phone_number LIKE ?) 
           OR CAST(vendor_id AS TEXT) = ?
-          OR public_id = ?`,
+          OR public_id = ?)
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, cleanTarget, digitsOnly, last10, `%${last10}`, cleanTarget, cleanTarget]
     );
 
@@ -1146,10 +1150,12 @@ async function sendVendorOtp(req, res) {
 
     const vendorRes = await query(
       `SELECT vendor_id, store_name, status, phone_number FROM vendors 
-       WHERE phone_number = ? 
+       WHERE (phone_number = ? 
           OR phone_number = ? 
           OR (LENGTH(?) >= 10 AND phone_number LIKE ?) 
-          OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?)`,
+          OR (LENGTH(?) >= 10 AND RIGHT(REGEXP_REPLACE(phone_number, '\\D', '', 'g'), 10) = ?))
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, digitsOnly, last10, `%${last10}`, last10, last10]
     );
 
@@ -1293,11 +1299,13 @@ async function loginVendorWithOtp(req, res) {
     // 2. Lookup vendor strictly in vendors database
     const result = await query(
       `SELECT * FROM vendors 
-       WHERE phone_number = ? 
+       WHERE (phone_number = ? 
           OR phone_number = ? 
           OR (LENGTH(?) >= 10 AND phone_number LIKE ?) 
           OR LOWER(email) = LOWER(?)
-          OR CAST(vendor_id AS TEXT) = ?`,
+          OR CAST(vendor_id AS TEXT) = ?)
+         AND deleted_at IS NULL
+         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
       [cleanTarget, digitsOnly, last10, `%${last10}`, cleanTarget, cleanTarget]
     );
 
