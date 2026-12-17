@@ -26,15 +26,32 @@ class SubscriptionService {
   }
 
   /**
-   * Calculates difference in integer days between target date string and today in IST.
+   * Calculates difference in integer days between target date string and today (or referenceDateStr) in IST.
    */
-  calculateDaysLeft(endDateStr) {
+  calculateDaysLeft(endDateStr, referenceDateStr = null) {
     if (!endDateStr) return -999;
-    const todayStr = this.getTodayIST();
+    const todayStr = referenceDateStr || this.getTodayIST();
     const targetDate = new Date(endDateStr + 'T00:00:00+05:30');
     const todayDate = new Date(todayStr + 'T00:00:00+05:30');
     const diffMs = targetDate.getTime() - todayDate.getTime();
     return Math.round(diffMs / (1000 * 60 * 60 * 24));
+  }
+
+  /**
+   * Computes the true subscription status at the current time (or referenceDateStr in IST),
+   * never trusting a stale DB 'ACTIVE' status once end_date has passed.
+   */
+  computeEffectiveSubscriptionStatus(sub, referenceDateStr = null) {
+    if (!sub) return 'EXPIRED';
+    const rawStatus = String(sub.sub_status || sub.status || '').trim().toUpperCase();
+    if (rawStatus === 'CANCELLED' || sub.cancelled_at) {
+      return 'CANCELLED';
+    }
+    const daysLeft = this.calculateDaysLeft(sub.end_date, referenceDateStr);
+    if (daysLeft < 0 || rawStatus === 'EXPIRED') {
+      return 'EXPIRED';
+    }
+    return rawStatus === 'ACTIVE' || rawStatus === '' ? 'ACTIVE' : rawStatus;
   }
 
   /**
@@ -1953,105 +1970,148 @@ class SubscriptionService {
   /**
    * 10. EXPIRY REMINDER DISPATCHER
    */
-  async checkAndSendReminders() {
-    const todayStr = this.getTodayIST();
+  async checkAndSendReminders(options = {}) {
+    const referenceDateIST = options.referenceDateIST || this.getTodayIST();
+    const dispatchEmail = options.sendEmailFn || sendSubscriptionExpiryEmail;
+    const dispatchWhatsApp = options.sendWhatsAppFn || ((payload) => {
+      const { sendSubscriptionExpiryMerchantWhatsApp } = require('./whatsappService');
+      return sendSubscriptionExpiryMerchantWhatsApp(payload);
+    });
 
     const subRes = await query(`
-      SELECT s.subscription_id, s.vendor_id, s.plan_name,
+      SELECT s.subscription_id, s.vendor_id, s.plan_id,
+             COALESCE(NULLIF(s.plan_name, ''), p.name, 'Monthly Merchant Subscription') as plan_name,
+             COALESCE(s.final_price, s.original_price, p.price) as plan_price,
              TO_CHAR(s.start_date, 'YYYY-MM-DD') as start_date,
              TO_CHAR(s.end_date, 'YYYY-MM-DD') as end_date,
-             s.status as sub_status, s.reminders_sent,
-             v.vendor_name, v.store_name, v.email, v.phone_number, v.status as vendor_status
+             s.status as sub_status, s.cancelled_at, s.reminders_sent,
+             v.vendor_name, v.store_name, v.email, v.phone_number, v.status as vendor_status,
+             EXISTS (
+               SELECT 1 FROM subscriptions s2
+               WHERE s2.vendor_id = s.vendor_id
+                 AND s2.subscription_id != s.subscription_id
+                 AND UPPER(s2.status) = 'ACTIVE'
+                 AND s2.cancelled_at IS NULL
+                 AND s2.end_date > s.end_date
+             ) as has_newer_active_sub
       FROM subscriptions s
       JOIN vendors v ON s.vendor_id = v.vendor_id
-      WHERE UPPER(s.status) = 'ACTIVE'
+      LEFT JOIN plans p ON s.plan_id = p.plan_id
+      WHERE UPPER(COALESCE(s.status, '')) IN ('ACTIVE', 'EXPIRED')
+        AND s.cancelled_at IS NULL
         AND s.end_date IS NOT NULL
+        AND v.deleted_at IS NULL
+        AND UPPER(COALESCE(v.status, '')) NOT IN ('DELETED', 'REJECTED', 'SUSPENDED', 'BLOCKED')
+        AND NOT (UPPER(COALESCE(s.status, '')) = 'EXPIRED' AND COALESCE(s.reminders_sent, '[]'::jsonb) @> '["EXPIRED"]'::jsonb)
       ORDER BY s.end_date ASC
     `);
 
     const subscriptions = subRes.rows || [];
     const report = {
+      reference_date_ist: referenceDateIST,
       total_checked: subscriptions.length,
-      reminders_sent_7d: 0,
       reminders_sent_3d: 0,
-      reminders_sent_1d: 0,
-      reminders_sent_0d: 0,
       subscriptions_expired: 0,
+      suppressed_renewed: 0,
       errors: []
     };
 
     for (const sub of subscriptions) {
       try {
-        const daysLeft = this.calculateDaysLeft(sub.end_date);
-        let sentStages = Array.isArray(sub.reminders_sent) ? sub.reminders_sent : (typeof sub.reminders_sent === 'string' ? JSON.parse(sub.reminders_sent || '[]') : []);
+        const daysLeft = this.calculateDaysLeft(sub.end_date, referenceDateIST);
+        const effectiveStatus = this.computeEffectiveSubscriptionStatus(sub, referenceDateIST);
+        if (effectiveStatus === 'CANCELLED') continue;
+
+        let sentStages = Array.isArray(sub.reminders_sent)
+          ? [...sub.reminders_sent]
+          : (typeof sub.reminders_sent === 'string' ? JSON.parse(sub.reminders_sent || '[]') : []);
 
         const vendorData = {
           vendor_id: sub.vendor_id,
           vendor_name: sub.vendor_name,
           store_name: sub.store_name,
           email: sub.email,
+          plan_name: sub.plan_name,
+          plan_price: sub.plan_price,
+          status: effectiveStatus,
           end_date: sub.end_date
         };
 
-        // Helper to dispatch WhatsApp reminder non-blockingly (guarded while template is PENDING)
-        const trySendWhatsAppReminder = (stageKey, dynamicNote) => {
-          if (!sub.phone_number) return;
-          const { sendSubscriptionExpiryMerchantWhatsApp } = require('./whatsappService');
-          sendSubscriptionExpiryMerchantWhatsApp({
+        // Helper to dispatch WhatsApp reminder non-blockingly with atomic stage tracking
+        const trySendWhatsAppReminder = (stageKey, statusForTemplate, dynamicNote) => {
+          if (!sub.phone_number || sentStages.includes(stageKey)) return;
+          dispatchWhatsApp({
             merchantPhone: sub.phone_number,
             vendorName: sub.vendor_name,
             storeName: sub.store_name,
             planName: sub.plan_name,
-            status: sub.sub_status,
+            status: statusForTemplate,
             endDate: sub.end_date,
             dynamicText: dynamicNote
           }).then(async (waRes) => {
-            // Requirement 8: ONLY record stage in DB if WhatsApp delivery was actually successful (not bypassed/pending)
             if (waRes && waRes.success && !waRes.bypassed) {
-              if (!sentStages.includes(stageKey)) {
-                sentStages.push(stageKey);
-                await query(`UPDATE subscriptions SET reminders_sent = $1::jsonb WHERE subscription_id = $2`, [JSON.stringify(sentStages), sub.subscription_id]).catch(() => {});
-              }
+              await query(
+                `UPDATE subscriptions
+                 SET reminders_sent = COALESCE(reminders_sent, '[]'::jsonb) || $1::jsonb
+                 WHERE subscription_id = $2
+                   AND NOT (COALESCE(reminders_sent, '[]'::jsonb) @> $1::jsonb)`,
+                [JSON.stringify([stageKey]), sub.subscription_id]
+              ).catch(() => {});
             }
           }).catch(waErr => {
-            // Requirement 4: WhatsApp failures never interrupt subscription cron operations
             console.error(`❌ [WHATSAPP SUBSCRIPTION REMINDER ERROR] Sub #${sub.subscription_id}:`, waErr.message);
           });
         };
 
-        if (daysLeft <= 7 && daysLeft > 3 && !sentStages.includes('7_DAYS')) {
-          await sendSubscriptionExpiryEmail(vendorData, daysLeft);
-          sentStages.push('7_DAYS');
-          await query(`UPDATE subscriptions SET reminders_sent = $1::jsonb WHERE subscription_id = $2`, [JSON.stringify(sentStages), sub.subscription_id]);
-          report.reminders_sent_7d++;
-          trySendWhatsAppReminder('7_DAYS_WA', `Your subscription expires in ${daysLeft} days. Please renew to keep your store active.`);
-        } else if (daysLeft <= 3 && daysLeft > 1 && !sentStages.includes('3_DAYS')) {
-          await sendSubscriptionExpiryEmail(vendorData, daysLeft);
-          sentStages.push('3_DAYS');
-          await query(`UPDATE subscriptions SET reminders_sent = $1::jsonb WHERE subscription_id = $2`, [JSON.stringify(sentStages), sub.subscription_id]);
-          report.reminders_sent_3d++;
-          trySendWhatsAppReminder('3_DAYS_WA', `Your subscription expires in ${daysLeft} days. Please renew to avoid storefront deactivation.`);
-        } else if (daysLeft === 1 && !sentStages.includes('1_DAY')) {
-          await sendSubscriptionExpiryEmail(vendorData, 1);
-          sentStages.push('1_DAY');
-          await query(`UPDATE subscriptions SET reminders_sent = $1::jsonb WHERE subscription_id = $2`, [JSON.stringify(sentStages), sub.subscription_id]);
-          report.reminders_sent_1d++;
-          trySendWhatsAppReminder('1_DAY_WA', 'Your subscription expires tomorrow. Please renew now to maintain uninterrupted resident ordering.');
-        } else if (daysLeft === 0 && !sentStages.includes('0_DAY')) {
-          await sendSubscriptionExpiryEmail(vendorData, 0);
-          sentStages.push('0_DAY');
-          await query(`UPDATE subscriptions SET reminders_sent = $1::jsonb WHERE subscription_id = $2`, [JSON.stringify(sentStages), sub.subscription_id]);
-          report.reminders_sent_0d++;
-          trySendWhatsAppReminder('0_DAY_WA', 'Your subscription expires today. Please renew on your merchant portal immediately.');
-        } else if (daysLeft < 0 && !sentStages.includes('EXPIRED')) {
-          sentStages.push('EXPIRED');
-          await query(
-            `UPDATE subscriptions SET status = 'EXPIRED', reminders_sent = $1::jsonb, updated_at = CURRENT_TIMESTAMP WHERE subscription_id = $2`,
-            [JSON.stringify(sentStages), sub.subscription_id]
+        // 1. Pre-Expiry Reminder: strictly 3 days before expiry while ACTIVE
+        if (effectiveStatus === 'ACTIVE' && daysLeft === 3 && !sentStages.includes('3_DAYS')) {
+          if (sub.has_newer_active_sub) {
+            report.suppressed_renewed++;
+            continue;
+          }
+          const claimRes = await query(
+            `UPDATE subscriptions
+             SET reminders_sent = COALESCE(reminders_sent, '[]'::jsonb) || '["3_DAYS"]'::jsonb,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE subscription_id = $1
+               AND NOT (COALESCE(reminders_sent, '[]'::jsonb) @> '["3_DAYS"]'::jsonb)
+             RETURNING subscription_id`,
+            [sub.subscription_id]
           );
-          await sendSubscriptionExpiryEmail(vendorData, -1);
-          report.subscriptions_expired++;
-          trySendWhatsAppReminder('EXPIRED_WA', 'Your subscription has expired. Please renew on your merchant portal to reactivate your store.');
+          if (claimRes.rows && claimRes.rows.length > 0) {
+            await dispatchEmail({ ...vendorData, status: 'ACTIVE' }, 3);
+            report.reminders_sent_3d++;
+            trySendWhatsAppReminder('3_DAYS_WA', 'ACTIVE', 'Your subscription expires in 3 days. Please renew to avoid store deactivation.');
+          }
+        } else if (effectiveStatus === 'EXPIRED' && daysLeft < 0) {
+          // 2. Post-Expiry Notification: after expiry date has passed
+          if (sub.has_newer_active_sub) {
+            if (String(sub.sub_status || '').toUpperCase() === 'ACTIVE') {
+              await query(
+                `UPDATE subscriptions SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP WHERE subscription_id = $1`,
+                [sub.subscription_id]
+              );
+            }
+            report.suppressed_renewed++;
+            continue;
+          }
+          if (!sentStages.includes('EXPIRED')) {
+            const claimRes = await query(
+              `UPDATE subscriptions
+               SET status = 'EXPIRED',
+                   reminders_sent = COALESCE(reminders_sent, '[]'::jsonb) || '["EXPIRED"]'::jsonb,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE subscription_id = $1
+                 AND NOT (COALESCE(reminders_sent, '[]'::jsonb) @> '["EXPIRED"]'::jsonb)
+               RETURNING subscription_id`,
+              [sub.subscription_id]
+            );
+            if (claimRes.rows && claimRes.rows.length > 0) {
+              await dispatchEmail({ ...vendorData, status: 'EXPIRED' }, daysLeft);
+              report.subscriptions_expired++;
+              trySendWhatsAppReminder('EXPIRED_WA', 'EXPIRED', 'Your subscription has expired. Please renew on your merchant portal to reactivate your store.');
+            }
+          }
         }
       } catch (err) {
         console.error(`[SubscriptionService] Reminder check failed for sub #${sub.subscription_id}:`, err.message);

@@ -64,28 +64,33 @@ function welcomeTemplate({ vendor_name, store_name }) {
 }
 
 /**
- * 3. Subscription Expiry Warning Template (7d, 3d, 1d, 0d, Expired)
+ * 3. Subscription Expiry Warning & Post-Expiry Notification Template
  */
-function subscriptionExpiryTemplate({ vendor_name, store_name, end_date, daysLeft }) {
-  const isExpired = daysLeft < 0;
-  const isToday = daysLeft === 0;
+function subscriptionExpiryTemplate({ vendor_name, store_name, plan_name, plan_price, status, end_date, daysLeft }) {
+  const isExpired = daysLeft < 0 || String(status || '').toUpperCase() === 'EXPIRED';
+  const effectiveStatus = isExpired ? 'EXPIRED' : 'ACTIVE';
+  const isToday = !isExpired && daysLeft === 0;
   const headerColor = isExpired ? '#B91C1C' : (daysLeft <= 1 ? '#DC2626' : '#B78103');
+  const statusColor = isExpired ? '#B91C1C' : '#166534';
+  const displayPlanName = plan_name || 'Monthly Merchant Subscription';
+  const displayPrice = plan_price ? `₹${parseFloat(plan_price).toFixed(0)} / month` : 'Monthly Plan';
+  const portalBaseUrl = (process.env.FRONTEND_URL || process.env.VENDOR_PORTAL_URL || 'https://inpinch.com').replace(/\/+$/, '');
 
   let milestoneMessage = '';
   let badgeTitle = '';
 
   if (isExpired) {
     badgeTitle = '⚠️ Subscription Expired';
-    milestoneMessage = `Your InPinch annual subscription for <strong>${store_name}</strong> has <span style="color: #B91C1C; font-weight: bold;">expired</span>. Your shop is currently hidden from local residents on the user portal, and you cannot receive new orders.`;
+    milestoneMessage = `Your InPinch subscription (<strong>${displayPlanName}</strong>) for <strong>${store_name}</strong> expired on <strong>${end_date || 'N/A'}</strong> and its status is now <span style="color: #B91C1C; font-weight: bold;">EXPIRED</span>. Please renew or reactivate your subscription to continue receiving orders and using subscription-dependent features.`;
   } else if (isToday) {
     badgeTitle = '🚨 Subscription Expires Today!';
-    milestoneMessage = `Your InPinch annual subscription for <strong>${store_name}</strong> <span style="color: #DC2626; font-weight: bold;">expires TODAY</span>. Please renew immediately to keep your shop visible to customers without any interruption.`;
+    milestoneMessage = `Your InPinch subscription (<strong>${displayPlanName}</strong>) for <strong>${store_name}</strong> <span style="color: #DC2626; font-weight: bold;">expires TODAY</span> (${end_date || 'N/A'}). Please renew immediately to keep your store active without interruption.`;
   } else if (daysLeft === 1) {
     badgeTitle = '🔔 Subscription Expiring Tomorrow';
-    milestoneMessage = `Your InPinch annual subscription for <strong>${store_name}</strong> will expire in <strong style="color: #DC2626;">1 day</strong> (tomorrow) on <strong>${end_date}</strong>.`;
+    milestoneMessage = `Your InPinch subscription (<strong>${displayPlanName}</strong>) for <strong>${store_name}</strong> will expire in <strong style="color: #DC2626;">1 day</strong> (tomorrow) on <strong>${end_date}</strong>.`;
   } else {
     badgeTitle = `🔔 Subscription Expiring in ${daysLeft} Days`;
-    milestoneMessage = `Your InPinch annual subscription for <strong>${store_name}</strong> will expire in <strong style="color: #B78103;">${daysLeft} days</strong> on <strong>${end_date}</strong>.`;
+    milestoneMessage = `Your InPinch subscription (<strong>${displayPlanName}</strong>) for <strong>${store_name}</strong> is expiring in <strong style="color: #B78103;">${daysLeft} days</strong> on <strong>${end_date}</strong>. Please renew before expiry to continue uninterrupted service.`;
   }
 
   const content = `
@@ -96,16 +101,17 @@ function subscriptionExpiryTemplate({ vendor_name, store_name, end_date, daysLef
     <div style="background-color: #FAF9F6; border-radius: 10px; border: 1px solid #E0D5C3; padding: 16px 20px; margin: 20px 0; font-size: 13px;">
       <table width="100%" cellpadding="6" style="border-collapse: collapse;">
         <tr><td style="color: #787F8C;">Store Name:</td><td style="font-weight: bold;">${store_name}</td></tr>
-        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">Monthly Merchant Subscription (1 Month)</td></tr>
+        <tr><td style="color: #787F8C;">Plan:</td><td style="font-weight: bold;">${displayPlanName}</td></tr>
+        <tr><td style="color: #787F8C;">Status:</td><td style="font-weight: bold; color: ${statusColor};">${effectiveStatus}</td></tr>
         <tr><td style="color: #787F8C;">Expiry Date:</td><td style="font-weight: bold; color: ${headerColor};">${end_date || 'N/A'}</td></tr>
-        <tr><td style="color: #787F8C;">Renewal Cost:</td><td style="font-weight: bold; color: #166534;">₹499 / month</td></tr>
+        <tr><td style="color: #787F8C;">Billing:</td><td style="font-weight: bold; color: #166534;">${displayPrice}</td></tr>
       </table>
     </div>
     <p style="font-size: 13px; color: #666; line-height: 1.5;">
       💡 <em>Tip: You can apply any active vendor discount coupon in your vendor panel before paying online to get an instant discount!</em>
     </p>
     <div style="text-align: center; margin: 28px 0;">
-      <a href="http://localhost:3000" style="background-color: #0A1428; color: #C5A880; font-weight: bold; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-size: 14px; display: inline-block;">RENEW SUBSCRIPTION NOW</a>
+      <a href="${portalBaseUrl}/subscription-plans" style="background-color: #0A1428; color: #C5A880; font-weight: bold; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-size: 14px; display: inline-block;">RENEW SUBSCRIPTION NOW</a>
     </div>
   `;
   return baseContainer(badgeTitle, headerColor, content);
