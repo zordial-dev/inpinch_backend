@@ -41,8 +41,10 @@ const queueEmailDispatch = (to, subject, html, taskName) => {
  * 1. Subscription Expiry Warning Email (Maintains 100% Backward Compatibility for cron.js)
  */
 const sendSubscriptionExpiryEmail = async (vendor, daysLeft) => {
+  const effectiveStatus = String(vendor.status || (daysLeft < 0 ? 'EXPIRED' : 'ACTIVE')).toUpperCase();
+  const isExpired = effectiveStatus === 'EXPIRED' || daysLeft < 0;
   let subject = '';
-  if (daysLeft < 0) {
+  if (isExpired) {
     subject = `⚠️ InPinch Subscription Expired – ${vendor.store_name}`;
   } else if (daysLeft === 0) {
     subject = `🚨 InPinch Subscription Expires TODAY – ${vendor.store_name}`;
@@ -55,6 +57,9 @@ const sendSubscriptionExpiryEmail = async (vendor, daysLeft) => {
   const html = templates.subscriptionExpiryTemplate({
     vendor_name: vendor.vendor_name,
     store_name: vendor.store_name,
+    plan_name: vendor.plan_name,
+    plan_price: vendor.plan_price,
+    status: effectiveStatus,
     end_date: vendor.end_date,
     daysLeft
   });

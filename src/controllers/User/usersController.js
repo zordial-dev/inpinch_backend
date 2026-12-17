@@ -54,6 +54,10 @@ async function sendOtp(req, res) {
     }
 
     const isRegistrationIntent = mode === 'register' || mode === 'signup' || mode === 'check_register';
+    const rawRole = String(req.body?.role || req.body?.portal || req.body?.user_type || req.body?.account_type || '').trim().toLowerCase();
+    const effectiveRole = ['vendor', 'merchant', 'seller', 'store', 'partner'].includes(rawRole)
+      ? 'vendor'
+      : (['user', 'customer', 'resident'].includes(rawRole) ? 'user' : '');
 
     // Verify user/vendor account existence in database
     const userRes = await query(
@@ -72,13 +76,24 @@ async function sendOtp(req, res) {
     const matchedUser = pickPreferredUserRow(userRes.rows);
     // Dedicated resident user account (not an auto-created vendor placeholder and not deleted)
     const hasDedicatedUser = userRes.rows && userRes.rows.some(r => !String(r.user_id).startsWith('usr_v_') && !isUserDeleted(r));
-    const canLoginAsUser = (matchedUser && !isUserDeleted(matchedUser)) || (!matchedUser && vendorRes.rows && vendorRes.rows.length > 0);
+    const hasActiveVendor = !!(vendorRes.rows && vendorRes.rows.length > 0);
+    const canLoginAsUser = (matchedUser && !isUserDeleted(matchedUser)) || (!matchedUser && hasActiveVendor);
 
     if (isRegistrationIntent) {
-      if (hasDedicatedUser) {
+      if (effectiveRole === 'vendor') {
+        if (hasActiveVendor) {
+          return res.status(400).json({
+            success: false,
+            exists: true,
+            code: 'VENDOR_ALREADY_EXISTS',
+            error: 'A vendor store account with this mobile number already exists. Please log in instead.'
+          });
+        }
+      } else if (hasDedicatedUser) {
         return res.status(400).json({
           success: false,
           exists: true,
+          code: 'ALREADY_REGISTERED',
           error: 'An account with this mobile number already exists. Please log in instead.'
         });
       }
@@ -208,8 +223,8 @@ async function checkAccountExists(req, res) {
     let userPromise = Promise.resolve({ rows: [] });
     let vendorPromise = Promise.resolve({ rows: [] });
 
-    const shouldCheckUser = !targetRole || targetRole.includes('user') || targetRole.includes('resident') || targetRole.includes('customer') || (!targetRole.includes('vendor') && !targetRole.includes('merchant') && !targetRole.includes('seller') && !targetRole.includes('store'));
-    const shouldCheckVendor = !targetRole || targetRole.includes('vendor') || targetRole.includes('merchant') || targetRole.includes('seller') || targetRole.includes('store') || targetRole.includes('partner') || targetRole.includes('user') || targetRole.includes('resident') || targetRole.includes('customer');
+    const shouldCheckUser = true;
+    const shouldCheckVendor = true;
 
     if (shouldCheckUser) {
       if (isEmail) {
@@ -266,12 +281,15 @@ async function checkAccountExists(req, res) {
     }
 
     const userExists = !!user;
+    const hasDedicatedUser = !!(user && !String(user.user_id).startsWith('usr_v_'));
     const vendorExists = !!vendor;
+    const checkPurpose = String(req.body?.purpose || req.query?.purpose || '').trim().toLowerCase();
+    const isRegCheck = checkPurpose === 'register' || checkPurpose === 'signup';
     let exists = userExists || vendorExists;
-    if (targetRole && (targetRole.includes('vendor') || targetRole.includes('merchant'))) {
+    if (targetRole && (targetRole.includes('vendor') || targetRole.includes('merchant') || targetRole.includes('seller') || targetRole.includes('store'))) {
       exists = vendorExists;
     } else if (targetRole && (targetRole.includes('user') || targetRole.includes('resident') || targetRole.includes('customer'))) {
-      exists = userExists || vendorExists;
+      exists = isRegCheck ? hasDedicatedUser : (userExists || vendorExists);
     }
 
     let accountType = 'none';
@@ -297,6 +315,10 @@ async function checkAccountExists(req, res) {
       exists,
       is_registered: exists,
       registered: exists,
+      user_exists: userExists,
+      vendor_exists: vendorExists,
+      can_register_user: !hasDedicatedUser,
+      can_register_vendor: !vendorExists,
       account_type: accountType,
       role: accountType,
       next_action: nextAction,
