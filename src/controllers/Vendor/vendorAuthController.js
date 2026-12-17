@@ -335,7 +335,7 @@ async function registerVendor(req, res) {
       // Insert new vendor record
       const vendorRes = await query(
         `INSERT INTO vendors (society_id, area, vendor_name, public_id, gst_number, gstin, pan_number, phone_number, email, password, password_hash, store_name, category, shop_number, shop_no, address, location, city, state, pincode, logo, shop_image, description, account_number, bank_account_number, ifsc_code, bank_name, account_holder_name, bank_verification_status, payout_status, bank_details_updated_at, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, status, created_at, latitude, longitude) 
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?) RETURNING *`,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?) RETURNING *`,
         [society_id, resolvedSocName || area || vendorLocation || '', vendor_name, vendorPublicId, gstin, gstin, pan_number, phone_number, email || `${Date.now()}@vendor.inpinch`, hashedPassword, hashedPassword, store_name, category, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image || '', shop_image || '', defaultDesc, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails ? utcNow : null, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, utcNow, validatedLatitude, validatedLongitude]
       );
       const newVendorRow = vendorRes.rows[0] || {};
@@ -461,10 +461,16 @@ async function registerVendor(req, res) {
 
     const isOnlineEligible = Boolean(bankValidation.hasBankDetails && bankValidation.isValid);
     const eligiblePaymentMethods = isOnlineEligible ? ['COD', 'ONLINE'] : ['COD'];
+    const registeredStatus = existingVendor ? 'PENDING' : 'ACTIVE';
+    const isAutoActivated = registeredStatus === 'ACTIVE';
 
     return res.status(201).json({
       registration_status: 'SUCCESS',
       message: 'Vendor registration completed successfully. Welcome to InPinch!',
+      status: registeredStatus,
+      is_active: isAutoActivated,
+      is_approved: isAutoActivated,
+      approval_status: isAutoActivated ? 'APPROVED' : 'PENDING',
       subscription_required: false,
       subscription_status: 'NONE',
       has_subscription: false,
@@ -491,7 +497,11 @@ async function registerVendor(req, res) {
         public_id: finalPublicId,
         store_name,
         merchant_name: vendor_name,
-        vendor_name
+        vendor_name,
+        status: registeredStatus,
+        is_active: isAutoActivated,
+        is_approved: isAutoActivated,
+        approval_status: isAutoActivated ? 'APPROVED' : 'PENDING'
       },
       vendor: {
         vendor_id,
@@ -529,7 +539,10 @@ async function registerVendor(req, res) {
         can_add_items,
         latitude: registeredLat !== null && registeredLat !== undefined ? Number(registeredLat) : null,
         longitude: registeredLon !== null && registeredLon !== undefined ? Number(registeredLon) : null,
-        status: 'PENDING'
+        status: registeredStatus,
+        is_active: isAutoActivated,
+        is_approved: isAutoActivated,
+        approval_status: isAutoActivated ? 'APPROVED' : 'PENDING'
       }
     });
   } catch (err) {
@@ -834,14 +847,14 @@ async function loginVendor(req, res) {
     const v = result.rows[0];
     const statusLower = (v.status || 'pending').toLowerCase();
 
-    if (statusLower === 'blocked') {
+    if (['blocked', 'suspended', 'deactivated', 'inactive'].includes(statusLower)) {
       return res.status(403).json({
         success: false,
-        error: 'Your vendor account has been blocked by admin.',
-        code: 'VENDOR_BLOCKED',
+        error: `Your vendor account has been ${statusLower} by admin.`,
+        code: statusLower === 'suspended' ? 'VENDOR_SUSPENDED' : 'VENDOR_BLOCKED',
         is_blocked: true,
-        status: 'blocked',
-        message: 'Your vendor store account has been blocked. Please contact customer support for assistance.'
+        status: statusLower,
+        message: `Your vendor store account has been ${statusLower}. Please contact customer support for assistance.`
       });
     }
 
@@ -877,6 +890,7 @@ async function loginVendor(req, res) {
 
     // Login notification emails disabled for Merchant password logins.
 
+    const isVendorActive = ['active', 'approved'].includes(statusLower);
     const vendorData = {
       merchant_id: Number(v.vendor_id),
       vendor_id: Number(v.vendor_id),
@@ -886,7 +900,9 @@ async function loginVendor(req, res) {
       vendor_name: v.vendor_name,
       email: v.email,
       phone_number: v.phone_number,
-      status: statusLower
+      status: statusLower,
+      is_active: isVendorActive,
+      is_approved: isVendorActive
     };
 
     return res.status(200).json({
@@ -1323,14 +1339,14 @@ async function loginVendorWithOtp(req, res) {
     const v = result.rows[0];
     const statusLower = (v.status || 'pending').toLowerCase();
 
-    if (statusLower === 'blocked') {
+    if (['blocked', 'suspended', 'deactivated', 'inactive'].includes(statusLower)) {
       return res.status(403).json({
         success: false,
-        error: 'Your vendor account has been blocked by admin.',
-        code: 'VENDOR_BLOCKED',
+        error: `Your vendor account has been ${statusLower} by admin.`,
+        code: statusLower === 'suspended' ? 'VENDOR_SUSPENDED' : 'VENDOR_BLOCKED',
         is_blocked: true,
-        status: 'blocked',
-        message: 'Your vendor store account has been blocked. Please contact customer support for assistance.'
+        status: statusLower,
+        message: `Your vendor store account has been ${statusLower}. Please contact customer support for assistance.`
       });
     }
 

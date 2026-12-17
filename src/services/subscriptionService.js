@@ -25,13 +25,40 @@ class SubscriptionService {
     return formatter.format(now); // "YYYY-MM-DD"
   }
 
+  formatDateIST(val) {
+    if (!val) return null;
+    if (val instanceof Date) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(val);
+    }
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+      return str.slice(0, 10);
+    }
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(parsed);
+    }
+    return null;
+  }
+
   /**
    * Calculates difference in integer days between target date string and today (or referenceDateStr) in IST.
    */
   calculateDaysLeft(endDateStr, referenceDateStr = null) {
-    if (!endDateStr) return -999;
+    const endStr = this.formatDateIST(endDateStr);
+    if (!endStr) return -999;
     const todayStr = referenceDateStr || this.getTodayIST();
-    const targetDate = new Date(endDateStr + 'T00:00:00+05:30');
+    const targetDate = new Date(endStr + 'T00:00:00+05:30');
     const todayDate = new Date(todayStr + 'T00:00:00+05:30');
     const diffMs = targetDate.getTime() - todayDate.getTime();
     return Math.round(diffMs / (1000 * 60 * 60 * 24));
@@ -91,18 +118,73 @@ class SubscriptionService {
       is_active: true
     }];
 
-    return rows.map(p => {
+    let activeSubQuoteContext = null;
+    if (vendorId && !isNaN(Number(vendorId))) {
+      const vIdNum = Number(vendorId);
+      const activeSubRes = await query(
+        `SELECT s.*, p.price as plan_table_price
+         FROM subscriptions s
+         LEFT JOIN plans p ON s.plan_id = p.plan_id
+         WHERE s.vendor_id = ?
+           AND UPPER(s.status) = 'ACTIVE'
+           AND s.cancelled_at IS NULL
+         ORDER BY s.end_date DESC, s.subscription_id DESC
+         LIMIT 1`,
+        [vIdNum]
+      ).catch(() => ({ rows: [] }));
+      if (activeSubRes.rows && activeSubRes.rows.length > 0) {
+        const activeSub = activeSubRes.rows[0];
+        if (this.calculateDaysLeft(activeSub.end_date) >= 0) {
+          activeSubQuoteContext = activeSub;
+        }
+      }
+    }
+
+    const mappedPlans = [];
+    for (const p of rows) {
       const basePlanPrice = Number(p.original_price !== undefined && p.original_price !== null ? p.original_price : p.price);
       const isUnlimited = Boolean(p.is_unlimited_products);
       const maxProducts = p.max_products !== null && p.max_products !== undefined ? Number(p.max_products) : null;
 
-      return {
+      let upgradeInfo = {
+        is_current_plan: false,
+        is_upgrade_eligible: false,
+        is_downgrade: false,
+        unused_credit_amount: 0,
+        payable_amount: basePlanPrice,
+        upgrade_quote: null
+      };
+
+      if (activeSubQuoteContext) {
+        const currentPrice = Number(activeSubQuoteContext.original_price || activeSubQuoteContext.plan_table_price || activeSubQuoteContext.final_price || 0);
+        const isCurrent = Number(activeSubQuoteContext.plan_id) === Number(p.plan_id);
+        if (isCurrent) {
+          upgradeInfo.is_current_plan = true;
+        } else if (Math.round(basePlanPrice * 100) > Math.round(currentPrice * 100)) {
+          try {
+            const quote = await this.calculateUpgradeQuote({ vendorId: Number(vendorId), toPlanId: Number(p.plan_id) });
+            upgradeInfo = {
+              is_current_plan: false,
+              is_upgrade_eligible: true,
+              is_downgrade: false,
+              unused_credit_amount: quote.calculation.eligible_unused_credit,
+              payable_amount: quote.calculation.payable_amount,
+              upgrade_quote: quote
+            };
+          } catch (_) {}
+        } else {
+          upgradeInfo.is_downgrade = true;
+        }
+      }
+
+      mappedPlans.push({
         ...p,
         plan_id: Number(p.plan_id),
         price: basePlanPrice,
+        ...upgradeInfo,
         original_price: basePlanPrice,
-        final_price: basePlanPrice,
-        discount_amount: 0.00,
+        final_price: upgradeInfo.is_upgrade_eligible ? upgradeInfo.payable_amount : basePlanPrice,
+        discount_amount: upgradeInfo.is_upgrade_eligible ? upgradeInfo.unused_credit_amount : 0.00,
         auto_applied_coupon: null,
         campaign: null,
         duration_days: Number(p.duration_days),
@@ -113,8 +195,9 @@ class SubscriptionService {
         product_limit_label: isUnlimited
           ? 'Unlimited products'
           : (maxProducts !== null ? `Up to ${maxProducts} products` : 'Configured per plan')
-      };
-    });
+      });
+    }
+    return mappedPlans;
   }
 
   /**
@@ -385,6 +468,37 @@ class SubscriptionService {
     const plan = await this.getPlan(planId);
     if (!plan) {
       throw new Error('Subscription plan not found or currently inactive');
+    }
+
+    // If vendor already has an active subscription on a lower-priced plan, automatically route through prorated upgrade
+    const activeSubCheck = await query(
+      `SELECT s.*, p.price as plan_table_price
+       FROM subscriptions s
+       LEFT JOIN plans p ON s.plan_id = p.plan_id
+       WHERE s.vendor_id = ?
+         AND UPPER(s.status) = 'ACTIVE'
+         AND s.cancelled_at IS NULL
+       ORDER BY s.end_date DESC, s.subscription_id DESC
+       LIMIT 1`,
+      [vId]
+    ).catch(() => ({ rows: [] }));
+
+    if (activeSubCheck.rows && activeSubCheck.rows.length > 0) {
+      const currentSub = activeSubCheck.rows[0];
+      if (this.calculateDaysLeft(currentSub.end_date) >= 0) {
+        const currentPricePaise = Math.round(Number(currentSub.original_price || currentSub.plan_table_price || currentSub.final_price || 0) * 100);
+        const targetPricePaise = Math.round(Number(plan.price || 0) * 100);
+        if (targetPricePaise > currentPricePaise) {
+          return await this.requestUpgrade({
+            vendorId: vId,
+            toPlanId: plan.plan_id,
+            idempotencyKey: options?.idempotencyKey,
+            returnUrl,
+            notifyUrl,
+            options
+          });
+        }
+      }
     }
 
     let basePrice = Number(plan.original_price !== undefined && plan.original_price !== null ? plan.original_price : plan.price);
@@ -880,7 +994,7 @@ class SubscriptionService {
    * Computes precise unused credit in integer paise based on remaining billing time.
    * Enforces that upgrade is only allowed to a higher-priced plan.
    */
-  async calculateUpgradeQuote({ vendorId, toPlanId }) {
+  async calculateUpgradeQuote({ vendorId, toPlanId, nowMs = undefined } = {}) {
     const vId = Number(vendorId);
     if (!vId || isNaN(vId)) {
       throw new Error('Valid vendor_id is required');
@@ -898,12 +1012,14 @@ class SubscriptionService {
       throw new Error(`Target plan "${toPlan.name}" is currently inactive.`);
     }
 
-    // Fetch latest active subscription
+    // Fetch latest active non-cancelled subscription
     const subRes = await query(
       `SELECT s.*, p.price as plan_table_price, p.duration_days as plan_duration, p.billing_cycle, p.billing_interval
        FROM subscriptions s
        LEFT JOIN plans p ON s.plan_id = p.plan_id
-       WHERE s.vendor_id = ? AND UPPER(s.status) = 'ACTIVE'
+       WHERE s.vendor_id = ?
+         AND UPPER(s.status) = 'ACTIVE'
+         AND s.cancelled_at IS NULL
        ORDER BY s.end_date DESC, s.subscription_id DESC LIMIT 1`,
       [vId]
     );
@@ -913,7 +1029,14 @@ class SubscriptionService {
     }
 
     const currentSub = subRes.rows[0];
-    const daysLeft = this.calculateDaysLeft(currentSub.end_date);
+    const nowTs = nowMs !== undefined ? Number(nowMs) : Date.now();
+    const refDateIST = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date(nowTs));
+    const daysLeft = this.calculateDaysLeft(currentSub.end_date, refDateIST);
 
     if (daysLeft < 0) {
       throw new Error('Current subscription has expired. Upgrades are only permitted on active subscriptions.');
@@ -930,13 +1053,14 @@ class SubscriptionService {
       throw new Error(`Upgrades are only permitted to a higher-priced plan. Current plan: ₹${currentPriceRupees.toFixed(2)}, Target plan: ₹${newPriceRupees.toFixed(2)}.`);
     }
 
-    // Time calculations
-    const startTs = new Date(currentSub.start_date).getTime();
-    const endTs = new Date(currentSub.end_date).getTime();
-    const nowTs = Date.now();
+    // Time calculations in consistent IST (+05:30) date boundaries
+    const startStr = this.formatDateIST(currentSub.start_date);
+    const endStr = this.formatDateIST(currentSub.end_date);
+    const startTs = new Date(`${startStr}T00:00:00+05:30`).getTime();
+    const endTs = new Date(`${endStr}T00:00:00+05:30`).getTime();
 
-    const totalDurationSec = Math.max(1, Math.round((endTs - startTs) / 1000));
-    const remainingSec = Math.max(0, Math.min(totalDurationSec, Math.round((endTs - nowTs) / 1000)));
+    const totalDurationSec = Math.max(1, Math.floor((endTs - startTs) / 1000));
+    const remainingSec = Math.max(0, Math.min(totalDurationSec, Math.floor((endTs - nowTs) / 1000)));
 
     // Base unused credit on verified amount paid
     const paidAmountRupees = Number(currentSub.final_price !== undefined && currentSub.final_price !== null ? currentSub.final_price : currentPriceRupees);
@@ -967,8 +1091,8 @@ class SubscriptionService {
         plan_name: currentSub.plan_name,
         price: currentPriceRupees,
         amount_paid: paidAmountRupees,
-        start_date: currentSub.start_date instanceof Date ? currentSub.start_date.toISOString().split('T')[0] : String(currentSub.start_date).split('T')[0],
-        end_date: currentSub.end_date instanceof Date ? currentSub.end_date.toISOString().split('T')[0] : String(currentSub.end_date).split('T')[0],
+        start_date: startStr,
+        end_date: endStr,
         days_left: daysLeft,
         billing_interval: currentSub.billing_interval || 'MONTHLY'
       },
@@ -1230,6 +1354,21 @@ class SubscriptionService {
     const verifiedAmount = Number(verification.payment_amount || upgradeRecord.payable_amount);
 
     return await withTransaction(async (txQuery) => {
+      const lockUpgRes = await txQuery(
+        `SELECT status FROM subscription_upgrades WHERE upgrade_id = ? FOR UPDATE`,
+        [upgradeRecord.upgrade_id]
+      );
+      if (lockUpgRes.rows && lockUpgRes.rows[0]?.status === 'SUCCESS') {
+        return {
+          success: true,
+          verified: true,
+          already_processed: true,
+          message: 'Upgrade has already been activated.',
+          upgrade_id: upgradeRecord.upgrade_id,
+          vendor_id: upgradeRecord.vendor_id
+        };
+      }
+
       const subRes = await txQuery(
         `SELECT * FROM subscriptions WHERE subscription_id = ? FOR UPDATE`,
         [upgradeRecord.subscription_id]
@@ -1251,6 +1390,7 @@ class SubscriptionService {
          SET plan_id = ?, plan_name = ?, start_date = ?::date, end_date = ?::date,
              original_price = ?, discount_amount = ?, final_price = ?,
              billing_interval = ?, cashfree_order_id = ?, cashfree_payment_id = ?,
+             status = 'ACTIVE', reminders_sent = '[]'::jsonb,
              updated_at = CURRENT_TIMESTAMP
          WHERE subscription_id = ?`,
         [
