@@ -122,6 +122,7 @@ class SubscriptionController {
         returnUrl,
         notifyUrl,
         options: {
+          idempotencyKey: req.body.idempotency_key || req.body.idempotencyKey || req.headers?.['idempotency-key'],
           env: req.body.env,
           app_id: req.body.app_id,
           secret_key: req.body.secret_key
@@ -180,6 +181,7 @@ class SubscriptionController {
         planId,
         transactionId,
         options: {
+          idempotencyKey: req.body.idempotency_key || req.body.idempotencyKey || req.headers?.['idempotency-key'],
           env: req.body.env,
           app_id: req.body.app_id,
           secret_key: req.body.secret_key
@@ -260,6 +262,7 @@ class SubscriptionController {
         returnUrl,
         notifyUrl,
         options: {
+          idempotencyKey: req.body.idempotency_key || req.body.idempotencyKey || req.headers?.['idempotency-key'],
           env: req.body.env,
           app_id: req.body.app_id,
           secret_key: req.body.secret_key
