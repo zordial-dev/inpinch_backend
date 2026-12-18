@@ -260,17 +260,6 @@ async function addItem(req, res) {
             });
         }
 
-        // Permanent Merchant Category Lock:
-        // Items must automatically use the merchant's registered category.
-        // Reject any attempt to submit a different category.
-        if (req.body?.category && v.category && String(req.body.category).trim().toLowerCase() !== String(v.category).trim().toLowerCase()) {
-            return res.status(400).json({
-                success: false,
-                error: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`,
-                message: `Merchant category is permanently locked to "${v.category}". Items cannot be added under a different category.`
-            });
-        }
-
         const { item_name, description, price, stock, category, unit, is_available } = req.body || {};
         const hasImageInBody = Boolean(
             req.body && (
@@ -328,7 +317,7 @@ async function addItem(req, res) {
         }
 
         const merchantRegisteredCat = vendorCheck.rows?.[0]?.category;
-        const finalItemCat = merchantRegisteredCat || category || 'General';
+        const finalItemCat = (category && String(category).trim()) ? String(category).trim() : (merchantRegisteredCat || 'General');
         const finalStock = stock !== undefined && stock !== null && String(stock).trim() !== '' ? Math.max(0, Number(stock)) : 50;
         const isAvailBool = avail === 1;
         const inStockBool = isAvailBool && finalStock > 0;
@@ -482,17 +471,8 @@ async function updateItem(req, res) {
             }
         }
         if (category !== undefined) {
-            const vCatRes = await query(`SELECT category FROM vendors WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ?`, [vendorId, String(vendorId)]);
-            const merchantCat = vCatRes.rows?.[0]?.category;
-            if (merchantCat && String(category).trim().toLowerCase() !== String(merchantCat).trim().toLowerCase()) {
-                return res.status(400).json({
-                    success: false,
-                    error: `Merchant category is permanently locked to "${merchantCat}". You cannot change item category to a different category.`,
-                    message: `Merchant category is permanently locked to "${merchantCat}". You cannot change item category to a different category.`
-                });
-            }
             fields.push('category = ?');
-            params.push(merchantCat || category);
+            params.push(String(category).trim() || 'General');
         }
         if (unit !== undefined) {
             fields.push('unit = ?');
