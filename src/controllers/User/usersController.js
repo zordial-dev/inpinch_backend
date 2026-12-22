@@ -21,6 +21,7 @@ const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../../services
 const logger = require('../../utils/logger');
 const { generateUniquePublicId } = require('../../utils/idGenerator');
 const { checkCooldown, recordOtpSent, resetCooldown, getCooldownStatus } = require('../../utils/otpCooldown');
+const { verifyOtpForReset } = require('../otpController');
 
 /**
  * B0. Send OTP to Resident User Phone via Message Central
@@ -1601,6 +1602,213 @@ async function updatePrivacyConsent(req, res) {
   }
 }
 
+/**
+ * POST /api/users/reset-password
+ * Resets a customer's password after verifying an OTP (SMS, WhatsApp, or Email).
+ */
+async function resetUserPassword(req, res) {
+  try {
+    const body = req.body || {};
+    const phone = String(body.phone || body.mobile || body.phone_number || body.mobile_number || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const identifier = String(body.identifier || '').trim();
+    const otp = String(body.otp || body.code || body.otp_code || '').trim();
+    const newPassword = String(body.new_password || body.newPassword || body.password || body.pass || '').trim();
+    const confirmPassword = String(body.confirm_password || body.confirmPassword || body.confirm_new_password || '').trim();
+    const channel = body.channel || body.delivery_channel || body.method || body.otp_channel || '';
+    const verificationId = body.verification_id || body.verificationId || '';
+    const countryCode = body.country_code || body.countryCode || body.country || body.dial_code || '';
+
+    if (!newPassword) {
+      return res.status(400).json({ success: false, error: 'New password is required.' });
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, error: 'Password must be between 6 and 128 characters long.' });
+    }
+    if (confirmPassword && confirmPassword !== newPassword) {
+      return res.status(400).json({ success: false, error: 'New password and confirmation password do not match.' });
+    }
+
+    const otpCheck = await verifyOtpForReset({
+      phone,
+      email,
+      identifier,
+      otp,
+      channel,
+      verificationId,
+      countryCode
+    });
+
+    if (!otpCheck.valid) {
+      return res.status(otpCheck.status || 400).json({
+        success: false,
+        ...(otpCheck.code ? { code: otpCheck.code } : {}),
+        error: otpCheck.error,
+        message: otpCheck.error
+      });
+    }
+
+    let userRows = [];
+    if (otpCheck.channel === 'EMAIL') {
+      const r = await query(
+        `SELECT user_id, name, email, phone, status, is_deleted, is_active, deleted_at
+         FROM users
+         WHERE LOWER(email) = LOWER(?)`,
+        [otpCheck.target]
+      );
+      userRows = r.rows || [];
+    } else {
+      const cleanTarget = String(otpCheck.target).trim();
+      const digits = cleanTarget.replace(/\D/g, '');
+      const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+      const r = await query(
+        `SELECT user_id, name, email, phone, status, is_deleted, is_active, deleted_at
+         FROM users
+         WHERE phone = ? OR phone = ? OR phone = ? OR phone LIKE ?`,
+        [cleanTarget, digits, last10, `%${last10}`]
+      );
+      userRows = r.rows || [];
+    }
+
+    const user = pickPreferredUserRow(userRows);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'Customer account not found with the provided details.' });
+    }
+    if (isUserDeleted(user)) {
+      return res.status(403).json({
+        success: false,
+        is_deleted: true,
+        code: 'ACCOUNT_DELETED',
+        error: 'Account has been deleted. Please register a new account.'
+      });
+    }
+
+    const hashedPassword = await hashPassword(newPassword);
+    await query(
+      `UPDATE users SET password_hash = ? WHERE user_id = ?`,
+      [hashedPassword, user.user_id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      status: 'success',
+      message: 'Password reset successfully.',
+      user_id: user.user_id
+    });
+  } catch (err) {
+    console.error('Error resetting customer password:', err);
+    return res.status(500).json({ success: false, error: err.message || 'Internal server error while resetting password.' });
+  }
+}
+
+/**
+ * PUT /api/users/password (and /api/users/change-password, /:userId/password)
+ * Changes a logged-in customer's password after strictly verifying current_password.
+ */
+async function updateUserPassword(req, res) {
+  try {
+    const userId = req.params.userId || req.params.id || req.user?.user_id || req.user?.id;
+    const body = req.body || {};
+
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Customer authentication required.' });
+    }
+
+    const currentPassword = String(
+      body.current_password ||
+      body.currentPassword ||
+      body.old_password ||
+      body.oldPassword ||
+      body.existing_password ||
+      body.current_pass ||
+      body.old_pass ||
+      ''
+    ).trim();
+
+    const newPassword = String(
+      body.new_password ||
+      body.newPassword ||
+      body.password ||
+      body.pass ||
+      body.newPass ||
+      ''
+    ).trim();
+
+    const confirmPassword = String(
+      body.confirm_password ||
+      body.confirmPassword ||
+      body.confirm_new_password ||
+      ''
+    ).trim();
+
+    if (!currentPassword) {
+      return res.status(400).json({ success: false, error: 'Current password is required.' });
+    }
+    if (!newPassword) {
+      return res.status(400).json({ success: false, error: 'New password is required.' });
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, error: 'Password must be between 6 and 128 characters long.' });
+    }
+    if (confirmPassword && confirmPassword !== newPassword) {
+      return res.status(400).json({ success: false, error: 'New password and confirmation password do not match.' });
+    }
+
+    const userRes = await query(
+      `SELECT user_id, password_hash, status, is_deleted, is_active, deleted_at
+       FROM users
+       WHERE user_id = ? OR CAST(user_id AS TEXT) = ?`,
+      [userId, String(userId)]
+    );
+
+    if (!userRes.rows || userRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Customer account not found.' });
+    }
+
+    const user = userRes.rows[0];
+    if (isUserDeleted(user)) {
+      return res.status(403).json({
+        success: false,
+        is_deleted: true,
+        code: 'ACCOUNT_DELETED',
+        error: 'Account has been deleted. Please register a new account.'
+      });
+    }
+
+    const storedHash = user.password_hash || user.password;
+    let isCurrentValid = false;
+    if (storedHash) {
+      const matchRes = await comparePassword(currentPassword, storedHash);
+      if (matchRes && matchRes.matches) {
+        isCurrentValid = true;
+      }
+    }
+
+    if (!isCurrentValid) {
+      return res.status(401).json({
+        success: false,
+        error: 'Current password is incorrect. Please check and try again.'
+      });
+    }
+
+    const hashedPassword = await hashPassword(newPassword);
+    await query(
+      `UPDATE users SET password_hash = ? WHERE user_id = ?`,
+      [hashedPassword, user.user_id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      status: 'success',
+      message: 'Password updated successfully.',
+      user_id: user.user_id
+    });
+  } catch (err) {
+    console.error('Error updating customer password:', err);
+    return res.status(500).json({ success: false, error: err.message || 'Internal server error while updating password.' });
+  }
+}
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -1615,5 +1823,7 @@ module.exports = {
   updateUserProfile,
   deleteAccount,
   getPrivacyConsent,
-  updatePrivacyConsent
+  updatePrivacyConsent,
+  resetUserPassword,
+  updateUserPassword
 };

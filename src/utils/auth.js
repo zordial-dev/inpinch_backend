@@ -216,6 +216,7 @@ function normalizePhone(phone) {
 }
 
 const latestOtpChannelStore = new Map();
+const verifiedOtpStore = new Map();
 
 function normalizeOtpChannel(channel) {
   const ch = String(channel || '').trim().toUpperCase();
@@ -238,11 +239,66 @@ function recordOtpChannelDispatch(identifier, channel, meta = {}) {
   const cleanId = normalizeOtpIdentifier(identifier);
   const normChannel = normalizeOtpChannel(channel);
   const expiresAt = Date.now() + authConfig.otp.ttlMs;
+  verifiedOtpStore.delete(`${normChannel}:${cleanId}`);
   latestOtpChannelStore.set(cleanId, {
     channel: normChannel,
     expiresAt,
     verificationId: meta.verificationId || null
   });
+}
+
+function getLatestOtpDispatch(identifier) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const latest = latestOtpChannelStore.get(cleanId);
+  if (!latest) return null;
+  if (Date.now() > latest.expiresAt) {
+    latestOtpChannelStore.delete(cleanId);
+    return null;
+  }
+  return latest;
+}
+
+function recordVerifiedOtp(identifier, channel, otpCode, verificationId = null) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const normChannel = normalizeOtpChannel(channel);
+  const cleanCode = String(otpCode || '').trim();
+  if (!cleanId || !cleanCode) return;
+  const otpHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+  verifiedOtpStore.set(`${normChannel}:${cleanId}`, {
+    otpHash,
+    verificationId: verificationId ? String(verificationId).trim() : null,
+    expiresAt: Date.now() + authConfig.otp.ttlMs
+  });
+}
+
+function consumeVerifiedOtp(identifier, channel, otpCode, verificationId = null) {
+  const cleanId = normalizeOtpIdentifier(identifier);
+  const normChannel = normalizeOtpChannel(channel);
+  const cleanCode = String(otpCode || '').trim();
+  const key = `${normChannel}:${cleanId}`;
+  const entry = verifiedOtpStore.get(key);
+  if (!entry) return { valid: false };
+
+  if (Date.now() > entry.expiresAt) {
+    verifiedOtpStore.delete(key);
+    return { valid: false };
+  }
+
+  const inputHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+  if (inputHash !== entry.otpHash) {
+    return { valid: false };
+  }
+
+  if (entry.verificationId && verificationId && entry.verificationId !== String(verificationId).trim()) {
+    return {
+      valid: false,
+      code: 'VERIFICATION_ID_MISMATCH',
+      reason: 'Verification ID does not match the verified OTP session.'
+    };
+  }
+
+  verifiedOtpStore.delete(key);
+  return { valid: true, channel: normChannel };
 }
 
 /**
@@ -360,6 +416,9 @@ module.exports = {
   generateOTP,
   verifyOTP,
   recordOtpChannelDispatch,
+  getLatestOtpDispatch,
+  recordVerifiedOtp,
+  consumeVerifiedOtp,
   checkOtpChannelMismatch,
   normalizePhone,
   verifyFirebaseToken
