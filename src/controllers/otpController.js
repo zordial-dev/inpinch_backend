@@ -2,7 +2,16 @@
 const { query } = require('../models/db');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../services/whatsappService');
-const { generateOTP, verifyOTP, generateTokens, recordOtpChannelDispatch, checkOtpChannelMismatch } = require('../utils/auth');
+const {
+  generateOTP,
+  verifyOTP,
+  generateTokens,
+  recordOtpChannelDispatch,
+  getLatestOtpDispatch,
+  recordVerifiedOtp,
+  consumeVerifiedOtp,
+  checkOtpChannelMismatch
+} = require('../utils/auth');
 const { sendEmail } = require('../services/emailService');
 const { otpTemplate } = require('../templates/emailTemplates');
 const { checkCooldown, recordOtpSent, resetCooldown, getCooldownStatus } = require('../utils/otpCooldown');
@@ -385,6 +394,7 @@ const verifyMobileOtpController = async (req, res) => {
         });
       }
 
+      recordVerifiedOtp(cleanPhone, 'WHATSAPP', cleanOtp, verificationId || null);
       resetCooldown(cleanPhone);
       return res.status(200).json({
         success: true,
@@ -417,6 +427,7 @@ const verifyMobileOtpController = async (req, res) => {
       const result = await verifyCentralOTP(cleanPhone, cleanOtp, countryCode, verificationId);
 
       // Reset progressive cooldown upon successful verification
+      recordVerifiedOtp(cleanPhone, 'SMS', cleanOtp, verificationId || null);
       resetCooldown(cleanPhone);
 
       return res.status(200).json({
@@ -569,9 +580,12 @@ const sendEmailOtpController = async (req, res) => {
     });
 
     // Send email via AWS SES / Nodemailer
+    const isPasswordReset = mode === 'reset_password' || mode === 'forgot_password';
     const emailResult = await sendEmail({
       to: cleanEmail,
-      subject: `🔐 ${code} is your InPinch Verification Code`,
+      subject: isPasswordReset
+        ? `🔐 ${code} is your InPinch Password Reset Code`
+        : `🔐 ${code} is your InPinch Verification Code`,
       html: emailHtml
     });
 
@@ -637,6 +651,8 @@ const verifyEmailOtpController = async (req, res) => {
       });
     }
 
+    recordVerifiedOtp(cleanEmail, 'EMAIL', cleanOtp, req.body.verification_id || req.body.verificationId || null);
+
     return res.status(200).json({
       success: true,
       verified: true,
@@ -679,6 +695,125 @@ const verifyOtpController = async (req, res) => {
   return verifyMobileOtpController(req, res);
 };
 
+/**
+ * Verifies an OTP for password reset flows, enforcing channel and verification_id binding
+ * and supporting both direct 2-step reset and 3-step (verify-otp then reset-password) flows.
+ */
+async function verifyOtpForReset({
+  phone,
+  email,
+  identifier,
+  otp,
+  channel,
+  verificationId,
+  countryCode
+}) {
+  const cleanOtp = String(otp || '').trim();
+  if (!cleanOtp) {
+    return { valid: false, status: 400, error: 'OTP code is required.' };
+  }
+
+  const rawChannel = String(channel || '').trim().toLowerCase();
+  let expectedChannel = '';
+  if (rawChannel) {
+    if (rawChannel === 'email') expectedChannel = 'EMAIL';
+    else if (rawChannel === 'whatsapp') expectedChannel = 'WHATSAPP';
+    else if (['sms', 'mobile_sms', 'mobile'].includes(rawChannel)) expectedChannel = 'SMS';
+    else {
+      return {
+        valid: false,
+        status: 400,
+        error: 'Invalid OTP channel. Supported channels: sms, whatsapp, email.'
+      };
+    }
+  } else if (email || (identifier && String(identifier).includes('@'))) {
+    expectedChannel = 'EMAIL';
+  } else if (phone || identifier) {
+    expectedChannel = 'SMS';
+  } else {
+    return { valid: false, status: 400, error: 'Phone number or email is required.' };
+  }
+
+  const target = expectedChannel === 'EMAIL'
+    ? String(email || (identifier && String(identifier).includes('@') ? identifier : '')).trim().toLowerCase()
+    : String(phone || (identifier && !String(identifier).includes('@') ? identifier : '')).trim();
+
+  if (!target) {
+    return {
+      valid: false,
+      status: 400,
+      error: expectedChannel === 'EMAIL'
+        ? 'Email address is required for email OTP verification.'
+        : 'Phone number is required for mobile OTP verification.'
+    };
+  }
+
+  const mismatch = checkOtpChannelMismatch(target, expectedChannel);
+  if (mismatch.mismatch) {
+    return {
+      valid: false,
+      status: 400,
+      code: mismatch.code,
+      error: mismatch.reason
+    };
+  }
+
+  const latest = getLatestOtpDispatch(target);
+  if (
+    latest &&
+    latest.channel === expectedChannel &&
+    latest.verificationId &&
+    verificationId &&
+    String(latest.verificationId) !== String(verificationId).trim()
+  ) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'VERIFICATION_ID_MISMATCH',
+      error: 'Verification ID does not match the active OTP session.'
+    };
+  }
+
+  const preVerified = consumeVerifiedOtp(target, expectedChannel, cleanOtp, verificationId);
+  if (preVerified && preVerified.valid) {
+    return { valid: true, channel: expectedChannel, target };
+  }
+  if (preVerified && preVerified.code === 'VERIFICATION_ID_MISMATCH') {
+    return {
+      valid: false,
+      status: 400,
+      code: preVerified.code,
+      error: preVerified.reason
+    };
+  }
+
+  if (expectedChannel === 'EMAIL' || expectedChannel === 'WHATSAPP') {
+    const verifyResult = verifyOTP(target, cleanOtp, { expectedChannel });
+    if (!verifyResult || !verifyResult.valid) {
+      return {
+        valid: false,
+        status: 400,
+        ...(verifyResult?.code ? { code: verifyResult.code } : {}),
+        error: verifyResult?.reason || 'Invalid or expired OTP code.'
+      };
+    }
+    resetCooldown(target);
+    return { valid: true, channel: expectedChannel, target };
+  }
+
+  try {
+    await verifyCentralOTP(target, cleanOtp, countryCode, verificationId);
+    resetCooldown(target);
+    return { valid: true, channel: 'SMS', target };
+  } catch (smsError) {
+    return {
+      valid: false,
+      status: 400,
+      error: smsError.message || 'Invalid or expired mobile OTP code.'
+    };
+  }
+}
+
 module.exports = {
   // Dedicated Mobile OTP
   sendMobileOtp: sendMobileOtpController,
@@ -696,6 +831,7 @@ module.exports = {
   sendOtp: sendOtpController,
   verifyOtp: verifyOtpController,
   sendOtpController,
-  verifyOtpController
+  verifyOtpController,
+  verifyOtpForReset
 };
 

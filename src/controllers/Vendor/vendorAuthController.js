@@ -4,6 +4,7 @@ const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP } 
 const { recordVendorFieldChanges } = require('../../services/vendorDiffService');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../../services/whatsappService');
+const { verifyOtpForReset } = require('../otpController');
 const { generateUniquePublicId } = require('../../utils/idGenerator');
 const {
   validateBankDetailsPayload,
@@ -1026,25 +1027,30 @@ async function updateVendorPassword(req, res) {
 
     const vendor = vendorRes.rows[0];
 
-    // If current password was provided, verify it against stored hash or plaintext
-    if (currentPassword) {
-      const storedHash = vendor.password_hash || vendor.password;
-      let isCurrentValid = false;
-      if (storedHash) {
-        const matchRes = await comparePassword(currentPassword, storedHash);
-        if (matchRes && matchRes.matches) {
-          isCurrentValid = true;
-        } else if (storedHash === currentPassword) {
-          isCurrentValid = true;
-        }
-      }
+    // Strictly require and verify current password against stored hash or plaintext
+    if (!currentPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'Current password is required.'
+      });
+    }
 
-      if (!isCurrentValid) {
-        return res.status(401).json({
-          success: false,
-          error: 'Current password is incorrect. Please check and try again.'
-        });
+    const storedHash = vendor.password_hash || vendor.password;
+    let isCurrentValid = false;
+    if (storedHash) {
+      const matchRes = await comparePassword(currentPassword, storedHash);
+      if (matchRes && matchRes.matches) {
+        isCurrentValid = true;
+      } else if (storedHash === currentPassword) {
+        isCurrentValid = true;
       }
+    }
+
+    if (!isCurrentValid) {
+      return res.status(401).json({
+        success: false,
+        error: 'Current password is incorrect. Please check and try again.'
+      });
     }
 
     // Hash the new password securely
@@ -1081,29 +1087,68 @@ async function updateVendorPassword(req, res) {
 async function resetPassword(req, res) {
   try {
     const body = req.body || {};
-    const identifier = String(body.identifier || body.phone || body.mobile || body.email || body.vendor_id || body.vendorId || '').trim();
+    const phone = String(body.phone || body.mobile || body.phone_number || body.mobile_number || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const identifier = String(body.identifier || body.vendor_id || body.vendorId || '').trim();
+    const otp = String(body.otp || body.code || body.otp_code || '').trim();
     const newPassword = String(body.new_password || body.newPassword || body.password || body.pass || '').trim();
+    const confirmPassword = String(body.confirm_password || body.confirmPassword || body.confirm_new_password || '').trim();
+    const channel = body.channel || body.delivery_channel || body.method || body.otp_channel || '';
+    const verificationId = body.verification_id || body.verificationId || '';
+    const countryCode = body.country_code || body.countryCode || body.country || body.dial_code || '';
 
     if (!newPassword) {
       return res.status(400).json({ success: false, error: 'New password is required.' });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters long.' });
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, error: 'Password must be between 6 and 128 characters long.' });
     }
 
-    if (!identifier) {
-      return res.status(400).json({ success: false, error: 'Phone number, email, or vendor ID is required.' });
+    if (confirmPassword && confirmPassword !== newPassword) {
+      return res.status(400).json({ success: false, error: 'New password and confirmation password do not match.' });
     }
 
-    const cleanDigits = identifier.replace(/\D/g, '');
-    const last10 = cleanDigits.slice(-10);
+    const otpCheck = await verifyOtpForReset({
+      phone,
+      email,
+      identifier,
+      otp,
+      channel,
+      verificationId,
+      countryCode
+    });
 
-    const vendorRes = await query(
-      `SELECT vendor_id, vendor_name, email, phone_number FROM vendors 
-       WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ? OR LOWER(email) = LOWER(?) OR phone_number = ? OR (LENGTH(?) >= 10 AND phone_number LIKE ?)`,
-      [identifier, identifier, identifier, identifier, last10, `%${last10}`]
-    );
+    if (!otpCheck.valid) {
+      return res.status(otpCheck.status || 400).json({
+        success: false,
+        ...(otpCheck.code ? { code: otpCheck.code } : {}),
+        error: otpCheck.error,
+        message: otpCheck.error
+      });
+    }
+
+    let vendorRes;
+    if (otpCheck.channel === 'EMAIL') {
+      vendorRes = await query(
+        `SELECT vendor_id, vendor_name, email, phone_number FROM vendors
+         WHERE LOWER(email) = LOWER(?)
+           AND deleted_at IS NULL
+           AND UPPER(COALESCE(status, '')) != 'DELETED'`,
+        [otpCheck.target]
+      );
+    } else {
+      const cleanTarget = String(otpCheck.target).trim();
+      const cleanDigits = cleanTarget.replace(/\D/g, '');
+      const last10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : cleanDigits;
+      vendorRes = await query(
+        `SELECT vendor_id, vendor_name, email, phone_number FROM vendors
+         WHERE (phone_number = ? OR phone_number = ? OR phone_number = ? OR (LENGTH(?) >= 10 AND phone_number LIKE ?))
+           AND deleted_at IS NULL
+           AND UPPER(COALESCE(status, '')) != 'DELETED'`,
+        [cleanTarget, cleanDigits, last10, last10, `%${last10}`]
+      );
+    }
 
     if (!vendorRes.rows || vendorRes.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Vendor account not found with the provided details.' });

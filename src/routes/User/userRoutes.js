@@ -6,6 +6,7 @@ const otpController = require('../../controllers/otpController');
 const { authenticateToken, requireUser, requireUserOwner } = require('../../middleware/auth');
 const { validateRequest } = require('../../middleware/validate');
 const { registerUserSchema, updateProfileSchema } = require('../../schemas/userSchema');
+const { resetPasswordSchema } = require('../../schemas/authSchema');
 const ratingController = require('../../controllers/Rating/ratingController');
 
 // Middleware: force role='user' on user-scoped OTP routes so the guard always checks only the users table
@@ -35,6 +36,15 @@ router.post('/login', usersController.loginUser);
 
 // B2. Resident User Registration
 router.post('/register', validateRequest(registerUserSchema), usersController.registerUser);
+
+// B2.05 Customer Password Reset & Change Password
+router.post('/reset-password', validateRequest(resetPasswordSchema), usersController.resetUserPassword);
+router.put(['/password', '/change-password'], authenticateToken, requireUser, usersController.updateUserPassword);
+router.patch(['/password', '/change-password'], authenticateToken, requireUser, usersController.updateUserPassword);
+router.post(['/password', '/change-password'], authenticateToken, requireUser, usersController.updateUserPassword);
+router.put(['/:userId/password', '/:userId/change-password'], authenticateToken, requireUserOwner, usersController.updateUserPassword);
+router.patch(['/:userId/password', '/:userId/change-password'], authenticateToken, requireUserOwner, usersController.updateUserPassword);
+router.post(['/:userId/password', '/:userId/change-password'], authenticateToken, requireUserOwner, usersController.updateUserPassword);
 
 // B2.1 Fetch Logged-In Resident User Profile & Status Check (User Only)
 router.get('/status', authenticateToken, requireUser, usersController.getUserStatus);
