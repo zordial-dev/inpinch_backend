@@ -192,6 +192,28 @@ async function registerVendor(req, res) {
       }
     }
 
+    // City, State & Pincode Validation
+    const rawCityInput = body.city !== undefined ? String(body.city).trim() : undefined;
+    const rawStateInput = body.state !== undefined ? String(body.state).trim() : undefined;
+    const rawPincodeRaw = body.pincode !== undefined ? body.pincode : (body.pin_code !== undefined ? body.pin_code : body.pinCode);
+    const rawPincodeInput = rawPincodeRaw !== undefined && rawPincodeRaw !== null ? String(rawPincodeRaw).trim() : undefined;
+
+    if (rawPincodeInput !== undefined) {
+      if (!/^[1-9]\d{5}$/.test(rawPincodeInput)) {
+        fieldErrors.pincode = 'Invalid pincode. Please provide a valid 6-digit Indian pincode.';
+      }
+    }
+    if (rawCityInput !== undefined) {
+      if (rawCityInput.length < 2 || !/^[a-zA-Z\s.'-]+$/.test(rawCityInput)) {
+        fieldErrors.city = 'Invalid city name. Please provide a valid city.';
+      }
+    }
+    if (rawStateInput !== undefined) {
+      if (rawStateInput.length < 2 || !/^[a-zA-Z\s.'-]+$/.test(rawStateInput)) {
+        fieldErrors.state = 'Invalid state name. Please provide a valid state.';
+      }
+    }
+
     // Return field-level errors if any validations failed
     if (Object.keys(fieldErrors).length > 0) {
       const firstError = Object.values(fieldErrors)[0];
@@ -263,21 +285,33 @@ async function registerVendor(req, res) {
           resolvedSocName = socNameRes.rows[0].society_name;
         }
       } else {
-        resolvedSocName = rawStr;
-        const foundSoc = await query(`SELECT society_id, society_name FROM societies WHERE LOWER(society_name) = LOWER(?)`, [rawStr]);
+        const normalizedSocName = rawStr.trim().replace(/\s+/g, ' ');
+        resolvedSocName = normalizedSocName;
+        const foundSoc = await query(
+          `SELECT society_id, society_name FROM societies
+           WHERE LOWER(TRIM(society_name)) = LOWER(TRIM(?))
+             AND (
+               LOWER(TRIM(COALESCE(city, ''))) = LOWER(TRIM(?))
+               OR (TRIM(COALESCE(pincode, '')) != '' AND TRIM(COALESCE(pincode, '')) = TRIM(?))
+               OR ? = ''
+             )
+           ORDER BY society_id ASC
+           LIMIT 1`,
+          [normalizedSocName, String(city || '').trim(), String(pincode || '').trim(), String(city || '').trim()]
+        );
         if (foundSoc.rows && foundSoc.rows.length > 0) {
           society_id = Number(foundSoc.rows[0].society_id);
           resolvedSocName = foundSoc.rows[0].society_name;
         } else {
           const rawAddressStr = String(body.address || body.full_address || body.shop_address || body.address_line || '').trim();
           const newSocLocation = rawAddressStr ? `${rawAddressStr}, ${city || 'City'}` : (city || 'Local Area');
-          const newSocCity = city || 'Noida';
-          const newSocState = state || 'Uttar Pradesh';
-          const newSocPincode = pincode || '201310';
+          const newSocCity = String(city || 'Noida').trim();
+          const newSocState = String(state || 'Uttar Pradesh').trim();
+          const newSocPincode = String(pincode || '201310').trim();
           const newSocAddress = rawAddressStr || newSocLocation;
           const newSocRes = await query(
             `INSERT INTO societies (society_name, location, address, city, state, pincode, secretary_name, secretary_mobile, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active') RETURNING society_id, society_name`,
-            [rawStr, newSocLocation, newSocAddress, newSocCity, newSocState, newSocPincode, vendor_name, phone_number]
+            [normalizedSocName, newSocLocation, newSocAddress, newSocCity, newSocState, newSocPincode, vendor_name, phone_number]
           );
           society_id = Number(newSocRes.rows[0]?.society_id || newSocRes.insertId || null);
           if (newSocRes.rows[0]?.society_name) {
@@ -351,17 +385,23 @@ async function registerVendor(req, res) {
 
 
     if (vendorLocation) {
-      const locArea = String(vendorLocation).trim();
+      const locArea = String(vendorLocation).trim().replace(/\s+/g, ' ');
       const locCity = String(vendorCity || 'N/A').trim();
+      const locPin = String(vendorPincode || '000000').trim();
       const existingLoc = await query(
-        `SELECT location_id FROM locations WHERE LOWER(TRIM(area)) = LOWER(?) AND LOWER(TRIM(city)) = LOWER(?)`,
-        [locArea, locCity]
+        `SELECT location_id FROM locations
+         WHERE LOWER(TRIM(area)) = LOWER(TRIM(?))
+           AND (
+             LOWER(TRIM(COALESCE(city, ''))) = LOWER(TRIM(?))
+             OR (TRIM(COALESCE(pincode, '')) != '' AND TRIM(COALESCE(pincode, '')) = TRIM(?))
+           )`,
+        [locArea, locCity, locPin]
       ).catch(() => ({ rows: [] }));
 
       if (!existingLoc.rows || existingLoc.rows.length === 0) {
         await query(
           `INSERT INTO locations (area, city, state, pincode) VALUES (?, ?, ?, ?)`,
-          [locArea, locCity, vendorState || 'N/A', vendorPincode || '000000']
+          [locArea, locCity, vendorState || 'N/A', locPin]
         ).catch(() => { });
       }
     }

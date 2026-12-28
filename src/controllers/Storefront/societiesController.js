@@ -2,6 +2,15 @@ const { query } = require('../../models/db');
 const memoryCache = require('../../utils/cache');
 const { performance } = require('perf_hooks');
 const { resolveSocietyId } = require('../../utils/societyContext');
+const { calculateHaversineDistance } = require('../../utils/geoUtils');
+
+function resolveSocietyPincode(rawPin, address = '', location = '') {
+  const cleanPin = String(rawPin || '').trim();
+  if (/^[1-9]\d{5}$/.test(cleanPin)) return cleanPin;
+  const textMatch = `${address || ''} ${location || ''}`.match(/\b([1-9]\d{5})\b/);
+  if (textMatch) return textMatch[1];
+  return '201310';
+}
 
 /**
  * A1. List Housing Societies (with Search & Filter)
@@ -9,7 +18,7 @@ const { resolveSocietyId } = require('../../utils/societyContext');
  */
 async function getAllSocieties(req, res) {
   try {
-    const { search, page, limit } = req.query;
+    const { search, page, limit, pincode, radius_km, radiusKm, lat, lng, latitude, longitude } = req.query;
     const isPaginated = page !== undefined || limit !== undefined;
 
     const pageNum = parseInt(page || 1, 10);
@@ -26,7 +35,9 @@ async function getAllSocieties(req, res) {
              COALESCE(s.city, 'Noida') as city,
              COALESCE(s.state, 'Uttar Pradesh') as state,
              COALESCE(s.public_id, 'SOC-' || s.society_id) as public_id,
-             COALESCE(s.pincode, '201310') as pincode,
+             COALESCE(NULLIF(TRIM(s.pincode), ''), '201310') as pincode,
+             s.latitude,
+             s.longitude,
              COALESCE(s.total_flats, 500) as total_flats,
              COALESCE(s.secretary_name, 'Society Secretary') as secretary_name,
              COALESCE(s.secretary_mobile, '9876543210') as secretary_mobile,
@@ -54,33 +65,92 @@ async function getAllSocieties(req, res) {
       `;
       params.push(q, q, q, q, q, q);
     }
-    sql += ` GROUP BY s.society_id, s.society_name, s.location, s.address, s.city, s.state, s.public_id, s.pincode, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
-
-    const countSql = `SELECT COUNT(*) as total FROM (${sql}) sub`;
-    const countRes = await query(countSql, params);
-    const total_records = parseInt(countRes.rows[0]?.total || 0, 10);
-
-    if (isPaginated) {
-      sql += ` LIMIT ${limitNum} OFFSET ${offset}`;
-    }
+    sql += ` GROUP BY s.society_id, s.society_name, s.location, s.address, s.city, s.state, s.public_id, s.pincode, s.latitude, s.longitude, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
 
     const result = await query(sql, params);
 
-    const societies = result.rows.map(soc => ({
+    const rawSocieties = result.rows.map(soc => ({
       society_id: Number(soc.society_id),
-      society_name: soc.society_name,
+      society_name: String(soc.society_name || '').trim().replace(/\s+/g, ' '),
       location: soc.location,
       address: soc.address || soc.location,
       city: soc.city || '',
       state: soc.state || '',
       public_id: soc.public_id || `GW-${soc.society_id}`,
-      pincode: soc.pincode || '',
+      pincode: resolveSocietyPincode(soc.pincode, soc.address, soc.location),
+      latitude: soc.latitude !== undefined && soc.latitude !== null ? Number(soc.latitude) : null,
+      longitude: soc.longitude !== undefined && soc.longitude !== null ? Number(soc.longitude) : null,
       total_flats: Number(soc.total_flats || 0),
       image_url: soc.image_url || '',
       secretary_name: soc.secretary_name || '',
       secretary_mobile: soc.secretary_mobile || '',
       vendor_count: Number(soc.vendor_count || 0)
     }));
+
+    // Deduplicate by normalized (society_name, city, pincode) so dropdowns only receive one canonical entry
+    const dedupedMap = new Map();
+    for (const soc of rawSocieties) {
+      const key = `${soc.society_name.toLowerCase()}::${String(soc.city || '').trim().toLowerCase()}::${String(soc.pincode || '').trim()}`;
+      if (dedupedMap.has(key)) {
+        const existing = dedupedMap.get(key);
+        existing.vendor_count += soc.vendor_count;
+      } else {
+        dedupedMap.set(key, soc);
+      }
+    }
+    let societies = Array.from(dedupedMap.values());
+
+    // Optional server-side pincode + coordinate distance filtering (?pincode=302022&radius_km=5)
+    const targetPincode = String(pincode || '').trim();
+    if (targetPincode) {
+      const maxRadiusKm = Math.max(0.5, Number(radius_km || radiusKm || 5) || 5);
+      const qLat = lat !== undefined ? lat : latitude;
+      const qLng = lng !== undefined ? lng : longitude;
+      let originLat = qLat !== undefined && qLat !== '' && !isNaN(Number(qLat)) ? Number(qLat) : null;
+      let originLon = qLng !== undefined && qLng !== '' && !isNaN(Number(qLng)) ? Number(qLng) : null;
+
+      if (originLat === null || originLon === null) {
+        const exactWithCoords = societies.find(
+          s => s.pincode === targetPincode && s.latitude !== null && s.longitude !== null
+        );
+        if (exactWithCoords) {
+          originLat = exactWithCoords.latitude;
+          originLon = exactWithCoords.longitude;
+        }
+      }
+
+      const filtered = [];
+      for (const soc of societies) {
+        if (soc.pincode === targetPincode) {
+          filtered.push({ ...soc, match_type: 'exact', distance_km: 0 });
+        } else if (originLat !== null && originLon !== null && soc.latitude !== null && soc.longitude !== null) {
+          const dist = calculateHaversineDistance(originLat, originLon, soc.latitude, soc.longitude);
+          if (dist <= maxRadiusKm) {
+            filtered.push({ ...soc, match_type: 'nearby', distance_km: dist });
+          }
+        } else if (/^\d{6}$/.test(targetPincode) && /^\d{6}$/.test(soc.pincode)) {
+          if (Math.abs(Number(targetPincode) - Number(soc.pincode)) <= 5) {
+            filtered.push({ ...soc, match_type: 'nearby_pincode', distance_km: null });
+          }
+        }
+      }
+
+      filtered.sort((a, b) => {
+        if (a.match_type === 'exact' && b.match_type !== 'exact') return -1;
+        if (a.match_type !== 'exact' && b.match_type === 'exact') return 1;
+        if (a.distance_km !== null && b.distance_km !== null && a.distance_km !== b.distance_km) {
+          return a.distance_km - b.distance_km;
+        }
+        return a.society_name.localeCompare(b.society_name);
+      });
+
+      societies = filtered;
+    }
+
+    const total_records = societies.length;
+    if (isPaginated) {
+      societies = societies.slice(offset, offset + limitNum);
+    }
 
     const endTime = performance.now();
     if (search) {
@@ -155,10 +225,14 @@ async function getSocietyById(req, res) {
 async function createSociety(req, res) {
   try {
     const body = req.body || {};
-    const society_name = String(body.society_name || body.societyName || body.name || '').trim();
+    const society_name = String(body.society_name || body.societyName || body.name || '').trim().replace(/\s+/g, ' ');
     const location = String(body.location || body.address || '').trim();
     const secretary_name = String(body.secretary_name || body.secretaryName || body.rwa_name || body.rwaName || '').trim();
     const secretary_mobile = String(body.secretary_mobile || body.secretaryMobile || body.secretary_phone || body.secretaryPhone || body.rwa_phone || body.rwaPhone || body.mobile || body.phone || '').trim();
+    const city = String(body.city || 'Noida').trim();
+    const state = String(body.state || 'Uttar Pradesh').trim();
+    const address = String(body.address || location || `${society_name}, ${city}`).trim();
+    const pincode = String(body.pincode || '201310').trim();
 
     if (!society_name || !location || !secretary_name || !secretary_mobile) {
       return res.status(400).json({
@@ -167,20 +241,21 @@ async function createSociety(req, res) {
     }
 
     const existing = await query(
-      `SELECT society_id FROM societies WHERE LOWER(TRIM(society_name)) = LOWER(?)`,
-      [society_name]
+      `SELECT society_id FROM societies
+       WHERE LOWER(TRIM(society_name)) = LOWER(TRIM(?))
+         AND (
+           LOWER(TRIM(COALESCE(city, ''))) = LOWER(TRIM(?))
+           OR (TRIM(COALESCE(pincode, '')) != '' AND TRIM(COALESCE(pincode, '')) = TRIM(?))
+         )`,
+      [society_name, city, pincode]
     );
 
     if (existing.rows && existing.rows.length > 0) {
-      return res.status(400).json({
-        error: `A society named "${society_name}" already exists. Please choose a different name.`
+      return res.status(409).json({
+        success: false,
+        error: `A society named "${society_name}" already exists in this city/pincode.`
       });
     }
-
-    const city = String(body.city || 'Noida').trim();
-    const state = String(body.state || 'Uttar Pradesh').trim();
-    const address = String(body.address || location || `${society_name}, ${city}`).trim();
-    const pincode = String(body.pincode || '201310').trim();
 
     const result = await query(
       `INSERT INTO societies (society_name, location, address, city, state, pincode, secretary_name, secretary_mobile) 
@@ -207,6 +282,12 @@ async function createSociety(req, res) {
       }
     });
   } catch (err) {
+    if (err && err.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        error: 'A society with this name already exists in this city/pincode.'
+      });
+    }
     console.error('Error creating society:', err);
     res.status(500).json({ error: 'Failed to create society' });
   }

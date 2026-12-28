@@ -107,6 +107,7 @@ async function initDb(maxRetries = 5, initialDelayMs = 2000) {
         console.log('[Database] Connected to PostgreSQL successfully (Pool max: 20).');
         await setupTablesPg();
         await removeDuplicateVendors();
+        await removeDuplicateSocieties();
         await removeDuplicateLocations();
         await createIndexes();
         await seedInitialData();
@@ -248,6 +249,8 @@ async function createIndexes() {
     'CREATE INDEX IF NOT EXISTS idx_societies_status_name ON societies (status, society_name)',
     'CREATE INDEX IF NOT EXISTS idx_societies_lower_name ON societies (LOWER(society_name))',
     'CREATE INDEX IF NOT EXISTS idx_societies_trgm_name ON societies USING gin (LOWER(society_name) gin_trgm_ops)',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_societies_unique_norm_name_city_pin ON societies (LOWER(TRIM(society_name)), LOWER(TRIM(COALESCE(city, \'\'))), TRIM(COALESCE(pincode, \'\')))',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_unique_norm_area_city_pin ON locations (LOWER(TRIM(area)), LOWER(TRIM(COALESCE(city, \'\'))), TRIM(COALESCE(pincode, \'\')))',
 
     // Indexes for Vendors
     'CREATE INDEX IF NOT EXISTS idx_vendors_name ON vendors (vendor_name)',
@@ -1288,6 +1291,49 @@ async function removeDuplicateVendors() {
   }
 }
 
+async function removeDuplicateSocieties() {
+  try {
+    const res = await query(
+      `SELECT society_id, society_name, city, pincode, status
+       FROM societies
+       ORDER BY CASE WHEN LOWER(COALESCE(status, '')) = 'active' THEN 0 ELSE 1 END, society_id ASC`
+    );
+    if (!res.rows || res.rows.length === 0) return { removedCount: 0 };
+
+    const seenSocieties = new Map();
+    const duplicatesToRemove = [];
+
+    for (const soc of res.rows) {
+      const nameNorm = soc.society_name ? String(soc.society_name).trim().replace(/\s+/g, ' ').toLowerCase() : '';
+      const cityNorm = soc.city ? String(soc.city).trim().toLowerCase() : '';
+      const pinNorm = soc.pincode ? String(soc.pincode).trim() : '';
+      if (!nameNorm) continue;
+
+      const key = `${nameNorm}::${cityNorm}::${pinNorm}`;
+      const currentSocId = Number(soc.society_id);
+
+      if (seenSocieties.has(key)) {
+        const keptSocId = seenSocieties.get(key);
+        duplicatesToRemove.push({ duplicateSocId: currentSocId, keptSocId });
+      } else {
+        seenSocieties.set(key, currentSocId);
+      }
+    }
+
+    for (const dup of duplicatesToRemove) {
+      const { duplicateSocId, keptSocId } = dup;
+      await query(`UPDATE vendors SET society_id = ? WHERE society_id = ?`, [keptSocId, duplicateSocId]).catch(() => {});
+      await query(`UPDATE users SET society_id = ? WHERE society_id = ?`, [keptSocId, duplicateSocId]).catch(() => {});
+      await query(`DELETE FROM societies WHERE society_id = ?`, [duplicateSocId]).catch(() => {});
+    }
+
+    return { removedCount: duplicatesToRemove.length };
+  } catch (err) {
+    console.error('[Deduplication Error] Failed to remove duplicate societies:', err.message);
+    return { removedCount: 0, error: err.message };
+  }
+}
+
 async function removeDuplicateLocations() {
   try {
     const res = await query(`SELECT location_id, area, city, state, pincode FROM locations ORDER BY location_id ASC`);
@@ -1297,13 +1343,12 @@ async function removeDuplicateLocations() {
     const duplicatesToRemove = [];
 
     for (const loc of res.rows) {
-      const areaNorm = loc.area ? String(loc.area).trim().toLowerCase() : '';
+      const areaNorm = loc.area ? String(loc.area).trim().replace(/\s+/g, ' ').toLowerCase() : '';
       const cityNorm = loc.city ? String(loc.city).trim().toLowerCase() : '';
-      const stateNorm = loc.state ? String(loc.state).trim().toLowerCase() : '';
       const pinNorm = loc.pincode ? String(loc.pincode).trim() : '';
       if (!areaNorm) continue;
 
-      const key = `${areaNorm}:${cityNorm}:${stateNorm}:${pinNorm}`;
+      const key = `${areaNorm}::${cityNorm}::${pinNorm}`;
       const currentLocId = Number(loc.location_id);
 
       if (seenLocations.has(key)) {
@@ -1446,6 +1491,7 @@ module.exports = {
   genPublicId,
   getDbType,
   removeDuplicateVendors,
+  removeDuplicateSocieties,
   removeDuplicateLocations,
   recalculateVendorRating,
   cleanDatabaseTables,
