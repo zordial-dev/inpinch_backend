@@ -628,26 +628,48 @@ async function getLocations(req, res) {
         sql += ` ORDER BY area ASC LIMIT 100`;
 
         const locRes = await query(sql, params).catch(() => ({ rows: [] }));
-        const locations = locRes.rows || [];
+        const rawLocations = locRes.rows || [];
 
-        // Distinct area names from DB entries ONLY (locations table)
-        const areaSuggestions = Array.from(
-            new Set(locations.map(l => String(l.area || '').trim()).filter(Boolean))
-        );
+        // Deduplicate location records by normalized (area, city, pincode)
+        const dedupedLocationMap = new Map();
+        const areaSuggestionMap = new Map();
+
+        for (const l of rawLocations) {
+            const cleanArea = String(l.area || '').trim().replace(/\s+/g, ' ');
+            const cleanCity = String(l.city || '').trim();
+            const cleanState = String(l.state || '').trim();
+            const rawPin = String(l.pincode || '').trim();
+            const areaPinMatch = cleanArea.match(/\b([1-9]\d{5})\b/);
+            const cleanPin = /^[1-9]\d{5}$/.test(rawPin) ? rawPin : (areaPinMatch ? areaPinMatch[1] : '201310');
+            if (!cleanArea) continue;
+
+            const areaNorm = cleanArea.toLowerCase();
+            if (!areaSuggestionMap.has(areaNorm)) {
+                areaSuggestionMap.set(areaNorm, cleanArea);
+            }
+
+            const locKey = `${areaNorm}::${cleanCity.toLowerCase()}::${cleanPin}`;
+            if (!dedupedLocationMap.has(locKey)) {
+                dedupedLocationMap.set(locKey, {
+                    location_id: Number(l.location_id || 0),
+                    area: cleanArea,
+                    city: cleanCity,
+                    state: cleanState,
+                    pincode: cleanPin
+                });
+            }
+        }
+
+        const dedupedLocations = Array.from(dedupedLocationMap.values());
+        const areaSuggestions = Array.from(areaSuggestionMap.values());
 
         return res.status(200).json({
             success: true,
-            total: locations.length,
+            total: dedupedLocations.length,
             query: kw,
             suggestions: areaSuggestions,
             areas: areaSuggestions,
-            data: locations.map(l => ({
-                location_id: Number(l.location_id || 0),
-                area: l.area || '',
-                city: l.city || '',
-                state: l.state || '',
-                pincode: l.pincode || ''
-            }))
+            data: dedupedLocations
         });
     } catch (err) {
         console.error('Error fetching location suggestions:', err);
