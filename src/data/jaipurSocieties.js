@@ -11,7 +11,13 @@
  */
 
 function normalizeSocietyName(name) {
-  return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['’"`.,]/g, '')
+    .replace(/[-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const RAW_JAIPUR_SOCIETIES = [
@@ -706,8 +712,28 @@ async function seedJaipurSocieties(queryFn) {
   };
 }
 
+// Global canonical alias lookup: maps any known spelling variation / alias -> canonical normalized_name
+const CANONICAL_ALIAS_MAP = new Map();
+for (const soc of JAIPUR_RESIDENTIAL_SOCIETIES) {
+  const canonicalNorm = soc.normalized_name;
+  CANONICAL_ALIAS_MAP.set(canonicalNorm, canonicalNorm);
+  for (const alias of soc.aliases) {
+    const aliasNorm = normalizeSocietyName(alias);
+    if (aliasNorm && !CANONICAL_ALIAS_MAP.has(aliasNorm)) {
+      CANONICAL_ALIAS_MAP.set(aliasNorm, canonicalNorm);
+    }
+  }
+}
+
+function resolveCanonicalSocietyName(name) {
+  const norm = normalizeSocietyName(name);
+  return CANONICAL_ALIAS_MAP.get(norm) || norm;
+}
+
 module.exports = {
   JAIPUR_RESIDENTIAL_SOCIETIES,
+  CANONICAL_ALIAS_MAP,
   normalizeSocietyName,
+  resolveCanonicalSocietyName,
   seedJaipurSocieties
 };

@@ -3,6 +3,7 @@ const { performance } = require('perf_hooks');
 const { normalizeImageUrl, DEFAULT_PRODUCT_SERVICE_IMAGE } = require('../../utils/imageUtils');
 const { maskAccountNumber, getVendorPaymentEligibility } = require('../../services/paymentEligibilityService');
 const { resolveSocietyId, isStorefrontCustomerRequest } = require('../../utils/societyContext');
+const { resolveCanonicalSocietyName } = require('../../data/jaipurSocieties');
 
 /**
  * GET /api/societies/:societyId/vendors - List ACTIVE vendors in a society
@@ -643,7 +644,7 @@ async function getLocations(req, res) {
             const cleanPin = /^[1-9]\d{5}$/.test(rawPin) ? rawPin : (areaPinMatch ? areaPinMatch[1] : '201310');
             if (!cleanArea) continue;
 
-            const areaNorm = cleanArea.toLowerCase();
+            const areaNorm = resolveCanonicalSocietyName(cleanArea);
             if (!areaSuggestionMap.has(areaNorm)) {
                 areaSuggestionMap.set(areaNorm, cleanArea);
             }
