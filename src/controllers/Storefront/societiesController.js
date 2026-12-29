@@ -3,6 +3,7 @@ const memoryCache = require('../../utils/cache');
 const { performance } = require('perf_hooks');
 const { resolveSocietyId } = require('../../utils/societyContext');
 const { calculateHaversineDistance } = require('../../utils/geoUtils');
+const { normalizeSocietyName, resolveCanonicalSocietyName } = require('../../data/jaipurSocieties');
 
 function resolveSocietyPincode(rawPin, address = '', location = '') {
   const cleanPin = String(rawPin || '').trim();
@@ -13,13 +14,7 @@ function resolveSocietyPincode(rawPin, address = '', location = '') {
 }
 
 function normalizeSocietyKey(name) {
-  return String(name || '')
-    .trim()
-    .toLowerCase()
-    .replace(/['’"`.,]/g, '')
-    .replace(/[-_/]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return resolveCanonicalSocietyName(name);
 }
 
 /**
@@ -365,12 +360,12 @@ async function createSociety(req, res) {
 
     const existing = await query(
       `SELECT society_id FROM societies
-       WHERE LOWER(TRIM(society_name)) = LOWER(TRIM(?))
+       WHERE (LOWER(TRIM(society_name)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(normalized_name, ''))) = LOWER(TRIM(?)))
          AND (
            LOWER(TRIM(COALESCE(city, ''))) = LOWER(TRIM(?))
            OR (TRIM(COALESCE(pincode, '')) != '' AND TRIM(COALESCE(pincode, '')) = TRIM(?))
          )`,
-      [society_name, city, pincode]
+      [society_name, normalizeSocietyKey(society_name), city, pincode]
     );
 
     if (existing.rows && existing.rows.length > 0) {
