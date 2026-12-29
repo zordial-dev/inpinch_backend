@@ -591,6 +591,410 @@ const RAW_JAIPUR_SOCIETIES = [
     pincode: '302013',
     aliases: [],
     source_reference: 'ashianagreens.in'
+  },
+
+  // 11. C-Scheme (302001)
+  {
+    society_name: 'Upasana 1st Avenue',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'Upasana 5th Avenue',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'Upasana Mayfair',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'homes247.in'
+  },
+  {
+    society_name: 'Man Upasna',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'Trimurty Divinity',
+    locality: 'C-Scheme',
+    address: 'Malviya Marg, C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'trimurty.com / homes247.in'
+  },
+  {
+    society_name: 'Trimurty Aurum',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'trimurty.com'
+  },
+  {
+    society_name: 'Trimurty Valeria',
+    locality: 'C-Scheme',
+    address: 'C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'trimurty.com'
+  },
+  {
+    society_name: "The General's Retreat",
+    locality: 'C-Scheme',
+    address: 'Sardar Patel Marg, C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: ['Generals Retreat'],
+    source_reference: 'trimurty.com'
+  },
+  {
+    society_name: 'Trimurty Kachnar',
+    locality: 'C-Scheme',
+    address: 'Hospital Road, C-Scheme, Jaipur, Rajasthan 302001',
+    pincode: '302001',
+    aliases: [],
+    source_reference: 'trimurty.com'
+  },
+
+  // 12. Bani Park (302016)
+  {
+    society_name: 'Upasana Raj Kirti',
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'Upasna Residency',
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: ['Upasana Residency'],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'SDC Gateway',
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: [],
+    source_reference: 'housing.com'
+  },
+  {
+    society_name: 'SDC Anita Enclave',
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+  {
+    society_name: 'SDC Kalpvriksha',
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+  {
+    society_name: 'Trimurty Crimson',
+    locality: 'Bani Park',
+    address: 'Devi Marg, Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: [],
+    source_reference: 'trimurty.com / magicbricks.com'
+  },
+  {
+    society_name: "Trimurty's Gulmohar",
+    locality: 'Bani Park',
+    address: 'Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: ['Trimurtys Gulmohar'],
+    source_reference: 'trimurty.com'
+  },
+  {
+    society_name: "Trimurty's Arabella",
+    locality: 'Bani Park',
+    address: 'Panipech, Bani Park, Jaipur, Rajasthan 302016',
+    pincode: '302016',
+    aliases: ['Trimurtys Arabella'],
+    source_reference: 'trimurty.com'
+  },
+
+  // 13. Tilak Nagar (302004)
+  {
+    society_name: 'Upasana Abode',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'homes247.in'
+  },
+  {
+    society_name: 'Upasana Prime',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'homes247.in'
+  },
+  {
+    society_name: 'Upasana Roop Garden',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'homes247.in'
+  },
+  {
+    society_name: 'Upasana Sukh Samridhi',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'homes247.in'
+  },
+  {
+    society_name: 'Upasana Aurallis',
+    locality: 'Tilak Nagar',
+    address: 'Shanti Path, Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'housing.com / groupbuyproperty.com'
+  },
+  {
+    society_name: 'Upasana Amore',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'SDC Embassy Park',
+    locality: 'Tilak Nagar',
+    address: 'Yash Path, Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'housing.com'
+  },
+  {
+    society_name: 'SDC Suman Abode',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+  {
+    society_name: 'SDC Ashiyana',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'SDC Akriti',
+    locality: 'Tilak Nagar',
+    address: 'Tilak Nagar, Jaipur, Rajasthan 302004',
+    pincode: '302004',
+    aliases: [],
+    source_reference: 'ghar.tv'
+  },
+
+  // 14. Bapu Nagar & Barkat Nagar (302015)
+  {
+    society_name: 'Upasana Elegance',
+    locality: 'Bapu Nagar',
+    address: 'Bapu Nagar, Jaipur, Rajasthan 302015',
+    pincode: '302015',
+    aliases: [],
+    source_reference: 'upasnagroup.com'
+  },
+  {
+    society_name: 'SDC Royale',
+    locality: 'Bapu Nagar',
+    address: 'Bapu Nagar, Jaipur, Rajasthan 302015',
+    pincode: '302015',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+  {
+    society_name: 'SDC Ganesh Kripa',
+    locality: 'Bapu Nagar',
+    address: 'Bapu Nagar, Jaipur, Rajasthan 302015',
+    pincode: '302015',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+  {
+    society_name: 'SDC Aura',
+    locality: 'Barkat Nagar',
+    address: 'Barkat Nagar, Jaipur, Rajasthan 302015',
+    pincode: '302015',
+    aliases: [],
+    source_reference: 'realestateindia.com'
+  },
+
+  // 15. Shyam Nagar & Sodala (302019 / 302006)
+  {
+    society_name: 'Ridhiraj Air Ridhiraj',
+    locality: 'Shyam Nagar',
+    address: 'Shyam Nagar, Jaipur, Rajasthan 302019',
+    pincode: '302019',
+    aliases: ['Air Ridhiraj'],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Neelkanth Suraj Heights',
+    locality: 'Shyam Nagar',
+    address: 'Shyam Nagar, Jaipur, Rajasthan 302019',
+    pincode: '302019',
+    aliases: ['Suraj Heights'],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Balaji Green Leaf Residences',
+    locality: 'Shyam Nagar',
+    address: 'Shyam Nagar, Jaipur, Rajasthan 302019',
+    pincode: '302019',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'UDB Aranya',
+    locality: 'Sodala',
+    address: 'Sodala, Jaipur, Rajasthan 302006',
+    pincode: '302006',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Laxmi Nivesh Empire Heights',
+    locality: 'Sodala',
+    address: 'Sodala, Jaipur, Rajasthan 302006',
+    pincode: '302006',
+    aliases: ['Empire Heights Sodala'],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Parth Sunshine',
+    locality: 'Sodala',
+    address: 'Sodala, Jaipur, Rajasthan 302006',
+    pincode: '302006',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Metro Prime XIII',
+    locality: 'Sodala',
+    address: 'Sodala, Jaipur, Rajasthan 302006',
+    pincode: '302006',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+
+  // 16. Kalwar Road & Murlipura (302012 / 302039)
+  {
+    society_name: 'SPH Lotus Tower',
+    locality: 'Kalwar Road',
+    address: 'Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: ['Lotus Tower'],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'JB Prime 2',
+    locality: 'Kalwar Road',
+    address: 'Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: [],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'SPH Kardhani Heights',
+    locality: 'Kalwar Road',
+    address: 'Kardhani, Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: ['Kardhani Heights'],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Ashiana Utsav',
+    locality: 'Kalwar Road',
+    address: 'Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: [],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'Ansal Sushant City',
+    locality: 'Kalwar Road',
+    address: 'Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: ['Sushant City'],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'Balaji Green Empire',
+    locality: 'Kalwar Road',
+    address: 'Kalwar Road, Jaipur, Rajasthan 302012',
+    pincode: '302012',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Balaji The Velocity',
+    locality: 'Murlipura',
+    address: 'Murlipura, Jaipur, Rajasthan 302039',
+    pincode: '302039',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Shyam Iconic',
+    locality: 'Murlipura',
+    address: 'Murlipura, Jaipur, Rajasthan 302039',
+    pincode: '302039',
+    aliases: [],
+    source_reference: 'magicbricks.com'
+  },
+  {
+    society_name: 'Shree Shyam Residency',
+    locality: 'Murlipura',
+    address: 'Murlipura, Jaipur, Rajasthan 302039',
+    pincode: '302039',
+    aliases: [],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'Royal Residency',
+    locality: 'Murlipura',
+    address: 'Murlipura, Jaipur, Rajasthan 302039',
+    pincode: '302039',
+    aliases: ['Royal Residency 2'],
+    source_reference: '99acres.com'
+  },
+  {
+    society_name: 'Radhe Residency',
+    locality: 'Murlipura',
+    address: 'Murlipura, Jaipur, Rajasthan 302039',
+    pincode: '302039',
+    aliases: [],
+    source_reference: '99acres.com'
   }
 ];
 
@@ -611,22 +1015,119 @@ const JAIPUR_RESIDENTIAL_SOCIETIES = RAW_JAIPUR_SOCIETIES.map(item => ({
   status: 'active'
 }));
 
+// Verified Jaipur Areas / Localities Master (derived from societies + additional verified Jaipur localities)
+const EXTRA_JAIPUR_AREAS = [
+  { area: 'Civil Lines', pincode: '302006', source_reference: 'housing.com' },
+  { area: 'Raja Park', pincode: '302004', source_reference: 'housing.com' },
+  { area: 'Jawahar Nagar', pincode: '302004', source_reference: 'mapsofindia.com' },
+  { area: 'Mahesh Nagar', pincode: '302015', source_reference: 'relgrow.com' },
+  { area: 'Lalkothi', pincode: '302015', source_reference: 'housing.com' },
+  { area: 'Chitrakoot', pincode: '302021', source_reference: 'housing.com' },
+  { area: 'Khatipura', pincode: '302012', source_reference: 'magicbricks.com' },
+  { area: 'Hathoj', pincode: '302012', source_reference: 'abplive.com' },
+  { area: 'Patrakar Colony', pincode: '302034', source_reference: '99acres.com' },
+  { area: 'Sitapura', pincode: '302022', source_reference: 'speedposttrack.co.in' },
+  { area: 'Agra Road', pincode: '302031', source_reference: 'pincode.net.in' }
+];
+
+const JAIPUR_AREA_MAP = new Map();
+for (const soc of JAIPUR_RESIDENTIAL_SOCIETIES) {
+  const key = normalizeSocietyName(soc.locality);
+  if (!JAIPUR_AREA_MAP.has(key)) {
+    JAIPUR_AREA_MAP.set(key, {
+      area: soc.locality,
+      normalized_area: key,
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      country: 'India',
+      pincode: soc.pincode,
+      is_active: true,
+      verification_status: 'verified',
+      source_reference: soc.source_reference
+    });
+  }
+}
+for (const extra of EXTRA_JAIPUR_AREAS) {
+  const key = normalizeSocietyName(extra.area);
+  if (!JAIPUR_AREA_MAP.has(key)) {
+    JAIPUR_AREA_MAP.set(key, {
+      area: extra.area,
+      normalized_area: key,
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      country: 'India',
+      pincode: extra.pincode,
+      is_active: true,
+      verification_status: 'verified',
+      source_reference: extra.source_reference
+    });
+  }
+}
+const JAIPUR_AREAS = Array.from(JAIPUR_AREA_MAP.values());
+
 /**
- * Idempotently seeds verified Jaipur residential societies into `societies` and `locations`.
- * - Preserves existing society IDs and never overwrites customer/merchant data.
+ * Idempotently seeds verified Jaipur areas (`locations`) and residential societies (`societies`).
+ * - Preserves existing society/location IDs and never overwrites customer/merchant data.
+ * - Links every society to its primary Jaipur area's `location_id`.
  * - Matches existing societies by normalized name + city/pincode or known aliases to avoid duplicates.
  */
 async function seedJaipurSocieties(queryFn) {
+  let importedAreasCount = 0;
   let importedCount = 0;
   let skippedDuplicates = 0;
   const localityCounts = {};
+  const areaIdByNormalizedName = new Map();
 
+  // Step 1: Seed/resolve Jaipur Area Master rows in `locations`
+  for (const areaObj of JAIPUR_AREAS) {
+    const locCheck = await queryFn(
+      `SELECT location_id, area, pincode FROM locations
+       WHERE LOWER(TRIM(area)) = ?
+         AND LOWER(TRIM(COALESCE(city, ''))) = 'jaipur'
+       ORDER BY location_id ASC
+       LIMIT 1`,
+      [areaObj.normalized_area]
+    ).catch(() => ({ rows: [] }));
+
+    let areaId = null;
+    if (locCheck.rows && locCheck.rows.length > 0) {
+      areaId = Number(locCheck.rows[0].location_id);
+      await queryFn(
+        `UPDATE locations
+         SET normalized_area = COALESCE(NULLIF(TRIM(normalized_area), ''), ?),
+             country = COALESCE(NULLIF(TRIM(country), ''), 'India'),
+             is_active = COALESCE(is_active, TRUE),
+             source_reference = COALESCE(NULLIF(TRIM(source_reference), ''), ?),
+             verification_status = COALESCE(NULLIF(TRIM(verification_status), ''), 'verified'),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE location_id = ?`,
+        [areaObj.normalized_area, areaObj.source_reference, areaId]
+      ).catch(() => {});
+    } else {
+      const insLoc = await queryFn(
+        `INSERT INTO locations (area, normalized_area, city, state, country, pincode, is_active, source_reference, verification_status)
+         VALUES (?, ?, ?, ?, ?, ?, TRUE, ?, 'verified')
+         ON CONFLICT DO NOTHING
+         RETURNING location_id`,
+        [areaObj.area, areaObj.normalized_area, areaObj.city, areaObj.state, areaObj.country, areaObj.pincode, areaObj.source_reference]
+      ).catch(() => ({ rows: [] }));
+      areaId = Number(insLoc.rows?.[0]?.location_id || insLoc.insertId || 0) || null;
+      if (areaId) importedAreasCount += 1;
+    }
+
+    if (areaId) {
+      areaIdByNormalizedName.set(areaObj.normalized_area, areaId);
+    }
+  }
+
+  // Step 2: Seed/resolve verified Jaipur societies and link `location_id`
   for (const soc of JAIPUR_RESIDENTIAL_SOCIETIES) {
     localityCounts[soc.locality] = (localityCounts[soc.locality] || 0) + 1;
+    const areaId = areaIdByNormalizedName.get(normalizeSocietyName(soc.locality)) || null;
 
     const candidateNames = [soc.normalized_name, ...soc.aliases.map(a => normalizeSocietyName(a))];
     const existingRes = await queryFn(
-      `SELECT society_id, society_name, pincode, normalized_name, source_reference, verification_status, aliases
+      `SELECT society_id, society_name, pincode, normalized_name, source_reference, verification_status, aliases, location_id
        FROM societies
        WHERE (
          LOWER(TRIM(society_name)) = ANY(?)
@@ -644,30 +1145,31 @@ async function seedJaipurSocieties(queryFn) {
     if (existingRes.rows && existingRes.rows.length > 0) {
       skippedDuplicates += 1;
       const existing = existingRes.rows[0];
-      // Safely backfill missing metadata without overwriting existing society_name or ID
       await queryFn(
         `UPDATE societies
          SET normalized_name = COALESCE(NULLIF(TRIM(normalized_name), ''), ?),
              country = COALESCE(NULLIF(TRIM(country), ''), 'India'),
              pincode = COALESCE(NULLIF(TRIM(pincode), ''), ?),
+             location_id = COALESCE(location_id, ?),
              source_reference = COALESCE(NULLIF(TRIM(source_reference), ''), ?),
              verification_status = COALESCE(NULLIF(TRIM(verification_status), ''), 'verified'),
              aliases = CASE WHEN aliases IS NULL OR array_length(aliases, 1) IS NULL THEN ? ELSE aliases END,
              updated_at = CURRENT_TIMESTAMP
          WHERE society_id = ?`,
-        [soc.normalized_name, soc.pincode, soc.source_reference, soc.aliases, existing.society_id]
+        [soc.normalized_name, soc.pincode, areaId, soc.source_reference, soc.aliases, existing.society_id]
       ).catch(() => {});
     } else {
       await queryFn(
         `INSERT INTO societies (
-           society_name, normalized_name, location, address, city, state, country,
+           society_name, normalized_name, location, location_id, address, city, state, country,
            pincode, latitude, longitude, source_reference, verification_status, aliases, status
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING`,
         [
           soc.society_name,
           soc.normalized_name,
           soc.locality,
+          areaId,
           soc.address,
           soc.city,
           soc.state,
@@ -683,28 +1185,11 @@ async function seedJaipurSocieties(queryFn) {
       ).catch(() => {});
       importedCount += 1;
     }
-
-    // Ensure canonical location entry exists for /api/locations without creating duplicates
-    const locCheck = await queryFn(
-      `SELECT location_id FROM locations
-       WHERE LOWER(TRIM(area)) = ?
-         AND LOWER(TRIM(COALESCE(city, ''))) = 'jaipur'
-         AND TRIM(COALESCE(pincode, '')) = ?
-       LIMIT 1`,
-      [normalizeSocietyName(soc.locality), soc.pincode]
-    ).catch(() => ({ rows: [] }));
-
-    if (!locCheck.rows || locCheck.rows.length === 0) {
-      await queryFn(
-        `INSERT INTO locations (area, city, state, pincode)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT DO NOTHING`,
-        [soc.locality, soc.city, soc.state, soc.pincode]
-      ).catch(() => {});
-    }
   }
 
   return {
+    totalAreas: JAIPUR_AREAS.length,
+    importedAreasCount,
     totalCollected: JAIPUR_RESIDENTIAL_SOCIETIES.length,
     importedCount,
     skippedDuplicates,
@@ -731,6 +1216,7 @@ function resolveCanonicalSocietyName(name) {
 }
 
 module.exports = {
+  JAIPUR_AREAS,
   JAIPUR_RESIDENTIAL_SOCIETIES,
   CANONICAL_ALIAS_MAP,
   normalizeSocietyName,

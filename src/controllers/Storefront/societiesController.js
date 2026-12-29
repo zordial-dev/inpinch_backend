@@ -29,6 +29,8 @@ async function getAllSocieties(req, res) {
       city,
       locality,
       area,
+      area_id,
+      location_id,
       status,
       verified,
       verification_status,
@@ -56,6 +58,10 @@ async function getAllSocieties(req, res) {
     const searchKeyword = String(search || qParam || '').trim().toLowerCase();
     const targetCity = String(city || '').trim().toLowerCase();
     const targetLocality = String(locality || area || '').trim().toLowerCase();
+    const targetAreaIdRaw = area_id !== undefined ? area_id : location_id;
+    const targetAreaId = targetAreaIdRaw !== undefined && String(targetAreaIdRaw).trim() !== '' && !isNaN(Number(targetAreaIdRaw))
+      ? Number(targetAreaIdRaw)
+      : null;
     const targetVerification = String(
       verification_status || (String(verified || '').toLowerCase() === 'true' ? 'verified' : '')
     ).trim().toLowerCase();
@@ -65,6 +71,7 @@ async function getAllSocieties(req, res) {
              s.society_name, 
              COALESCE(NULLIF(TRIM(s.normalized_name), ''), LOWER(TRIM(s.society_name))) as normalized_name,
              s.location, 
+             s.location_id,
              COALESCE(s.address, s.location) as address,
              COALESCE(s.city, 'Noida') as city,
              COALESCE(s.state, 'Uttar Pradesh') as state,
@@ -97,6 +104,11 @@ async function getAllSocieties(req, res) {
       params.push(`%${targetLocality}%`, `%${targetLocality}%`);
     }
 
+    if (targetAreaId !== null) {
+      sql += ` AND (s.location_id = ? OR LOWER(TRIM(COALESCE(s.location, ''))) = (SELECT LOWER(TRIM(l.area)) FROM locations l WHERE l.location_id = ? LIMIT 1))`;
+      params.push(targetAreaId, targetAreaId);
+    }
+
     if (targetVerification) {
       sql += ` AND LOWER(TRIM(COALESCE(s.verification_status, 'verified'))) = ?`;
       params.push(targetVerification);
@@ -123,7 +135,7 @@ async function getAllSocieties(req, res) {
       `;
       params.push(q, q, q, q, q, q, q, q, q);
     }
-    sql += ` GROUP BY s.society_id, s.society_name, s.normalized_name, s.location, s.address, s.city, s.state, s.country, s.public_id, s.pincode, s.latitude, s.longitude, s.verification_status, s.source_reference, s.aliases, s.status, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
+    sql += ` GROUP BY s.society_id, s.society_name, s.normalized_name, s.location, s.location_id, s.address, s.city, s.state, s.country, s.public_id, s.pincode, s.latitude, s.longitude, s.verification_status, s.source_reference, s.aliases, s.status, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
 
     const result = await query(sql, params);
 
@@ -132,6 +144,8 @@ async function getAllSocieties(req, res) {
       society_name: String(soc.society_name || '').trim().replace(/\s+/g, ' '),
       normalized_name: String(soc.normalized_name || soc.society_name || '').trim().replace(/\s+/g, ' ').toLowerCase(),
       location: soc.location,
+      location_id: soc.location_id !== undefined && soc.location_id !== null ? Number(soc.location_id) : null,
+      area_id: soc.location_id !== undefined && soc.location_id !== null ? Number(soc.location_id) : null,
       locality: soc.location || '',
       address: soc.address || soc.location,
       city: soc.city || '',

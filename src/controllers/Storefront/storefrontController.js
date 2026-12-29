@@ -604,29 +604,39 @@ async function getLocations(req, res) {
         res.setHeader('Pragma', 'no-cache');
         res.setHeader('Expires', '0');
 
-        const { search, q, query: qParam, area, term, input, city, state } = req.query;
+        const { search, q, query: qParam, area, term, input, city, state, pincode, autocomplete, page, limit } = req.query;
         const kw = String(search || q || qParam || area || term || input || '').trim().toLowerCase();
+        const isAutocomplete = String(autocomplete || '').toLowerCase() === 'true' || autocomplete === '1';
+        const isPaginated = page !== undefined || limit !== undefined;
+        const pageNum = Math.max(1, parseInt(page || 1, 10) || 1);
+        const limitNum = Math.min(500, Math.max(1, parseInt(limit || (city || isAutocomplete ? 200 : 100), 10) || 200));
+        const offset = (pageNum - 1) * limitNum;
 
-        let sql = `SELECT location_id, area, city, state, pincode, created_at FROM locations WHERE 1=1`;
+        let sql = `SELECT location_id, area, normalized_area, city, state, country, pincode, is_active, verification_status, source_reference, created_at FROM locations WHERE COALESCE(is_active, TRUE) = TRUE`;
         const params = [];
 
         if (kw) {
-            sql += ` AND (LOWER(area) LIKE ? OR LOWER(city) LIKE ? OR LOWER(state) LIKE ? OR pincode LIKE ?)`;
+            sql += ` AND (LOWER(area) LIKE ? OR LOWER(COALESCE(normalized_area, '')) LIKE ? OR LOWER(city) LIKE ? OR LOWER(state) LIKE ? OR pincode LIKE ?)`;
             const searchKw = `%${kw}%`;
-            params.push(searchKw, searchKw, searchKw, searchKw);
+            params.push(searchKw, searchKw, searchKw, searchKw, searchKw);
         }
 
         if (city) {
-            sql += ` AND LOWER(city) = LOWER(?)`;
+            sql += ` AND LOWER(TRIM(city)) = LOWER(TRIM(?))`;
             params.push(String(city).trim());
         }
 
         if (state) {
-            sql += ` AND LOWER(state) = LOWER(?)`;
+            sql += ` AND LOWER(TRIM(state)) = LOWER(TRIM(?))`;
             params.push(String(state).trim());
         }
 
-        sql += ` ORDER BY area ASC LIMIT 100`;
+        if (pincode) {
+            sql += ` AND TRIM(COALESCE(pincode, '')) = TRIM(?)`;
+            params.push(String(pincode).trim());
+        }
+
+        sql += ` ORDER BY area ASC LIMIT 500`;
 
         const locRes = await query(sql, params).catch(() => ({ rows: [] }));
         const rawLocations = locRes.rows || [];
@@ -639,6 +649,7 @@ async function getLocations(req, res) {
             const cleanArea = String(l.area || '').trim().replace(/\s+/g, ' ');
             const cleanCity = String(l.city || '').trim();
             const cleanState = String(l.state || '').trim();
+            const cleanCountry = String(l.country || 'India').trim();
             const rawPin = String(l.pincode || '').trim();
             const areaPinMatch = cleanArea.match(/\b([1-9]\d{5})\b/);
             const cleanPin = /^[1-9]\d{5}$/.test(rawPin) ? rawPin : (areaPinMatch ? areaPinMatch[1] : '201310');
@@ -651,26 +662,43 @@ async function getLocations(req, res) {
 
             const locKey = `${areaNorm}::${cleanCity.toLowerCase()}::${cleanPin}`;
             if (!dedupedLocationMap.has(locKey)) {
+                const locId = Number(l.location_id || 0);
                 dedupedLocationMap.set(locKey, {
-                    location_id: Number(l.location_id || 0),
+                    location_id: locId,
+                    area_id: locId,
                     area: cleanArea,
+                    normalized_area: String(l.normalized_area || cleanArea).trim().toLowerCase(),
                     city: cleanCity,
                     state: cleanState,
-                    pincode: cleanPin
+                    country: cleanCountry,
+                    pincode: cleanPin,
+                    is_active: l.is_active !== false,
+                    verification_status: l.verification_status || 'verified',
+                    source_reference: l.source_reference || null
                 });
             }
         }
 
-        const dedupedLocations = Array.from(dedupedLocationMap.values());
+        const allDeduped = Array.from(dedupedLocationMap.values());
+        const totalRecords = allDeduped.length;
+        const dedupedLocations = isPaginated ? allDeduped.slice(offset, offset + limitNum) : allDeduped.slice(0, limitNum);
         const areaSuggestions = Array.from(areaSuggestionMap.values());
 
         return res.status(200).json({
             success: true,
-            total: dedupedLocations.length,
+            total: totalRecords,
             query: kw,
             suggestions: areaSuggestions,
             areas: areaSuggestions,
-            data: dedupedLocations
+            data: dedupedLocations,
+            ...(isPaginated ? {
+                meta: {
+                    total_records: totalRecords,
+                    total_pages: Math.ceil(totalRecords / limitNum) || 1,
+                    current_page: pageNum,
+                    page_size: limitNum
+                }
+            } : {})
         });
     } catch (err) {
         console.error('Error fetching location suggestions:', err);

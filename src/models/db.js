@@ -255,6 +255,9 @@ async function createIndexes() {
     'CREATE INDEX IF NOT EXISTS idx_societies_locality ON societies (LOWER(TRIM(COALESCE(location, \'\'))))',
     'CREATE INDEX IF NOT EXISTS idx_societies_verification_status ON societies (LOWER(TRIM(COALESCE(verification_status, \'\'))))',
     'CREATE INDEX IF NOT EXISTS idx_societies_normalized_name ON societies (normalized_name)',
+    'CREATE INDEX IF NOT EXISTS idx_societies_location_id ON societies (location_id)',
+    'CREATE INDEX IF NOT EXISTS idx_locations_city ON locations (LOWER(TRIM(COALESCE(city, \'\'))))',
+    'CREATE INDEX IF NOT EXISTS idx_locations_normalized_area ON locations (normalized_area)',
 
     // Indexes for Vendors
     'CREATE INDEX IF NOT EXISTS idx_vendors_name ON vendors (vendor_name)',
@@ -323,6 +326,13 @@ async function setupTablesPg() {
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'verified'`,
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS aliases TEXT[] DEFAULT '{}'`,
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS location_id BIGINT REFERENCES locations(location_id) ON DELETE SET NULL`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS normalized_area VARCHAR(255)`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS country VARCHAR(100) DEFAULT 'India'`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS source_reference TEXT`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'verified'`,
+    `ALTER TABLE locations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS owner_name VARCHAR(255)`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin VARCHAR(50)`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS opening_time VARCHAR(20) DEFAULT '08:00 AM'`,
