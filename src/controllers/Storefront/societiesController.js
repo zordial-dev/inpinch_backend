@@ -12,6 +12,16 @@ function resolveSocietyPincode(rawPin, address = '', location = '') {
   return '201310';
 }
 
+function normalizeSocietyKey(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['’"`.,]/g, '')
+    .replace(/[-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * A1. List Housing Societies (with Search & Filter)
  * GET /api/societies
@@ -147,15 +157,52 @@ async function getAllSocieties(req, res) {
       vendor_count: Number(soc.vendor_count || 0)
     }));
 
-    // Deduplicate by normalized (society_name, city, pincode) so dropdowns only receive one canonical entry
+    // Deduplicate by primary normalized identity + verified aliases within the same city.
+    // Never merge distinct societies merely because they share a pincode.
+    const aliasToCanonicalKey = new Map();
+    for (const soc of rawSocieties) {
+      const normName = normalizeSocietyKey(soc.society_name);
+      const normCity = String(soc.city || '').trim().toLowerCase();
+      if (!normName) continue;
+      const canonicalKey = `${normName}::${normCity}`;
+      for (const alias of soc.aliases || []) {
+        const normAlias = normalizeSocietyKey(alias);
+        if (normAlias && normAlias !== normName) {
+          const aliasKey = `${normAlias}::${normCity}`;
+          if (!aliasToCanonicalKey.has(aliasKey)) {
+            aliasToCanonicalKey.set(aliasKey, canonicalKey);
+          }
+        }
+      }
+    }
+
     const dedupedMap = new Map();
     for (const soc of rawSocieties) {
-      const key = `${soc.society_name.toLowerCase()}::${String(soc.city || '').trim().toLowerCase()}::${String(soc.pincode || '').trim()}`;
-      if (dedupedMap.has(key)) {
-        const existing = dedupedMap.get(key);
+      const normName = normalizeSocietyKey(soc.society_name);
+      const normCity = String(soc.city || '').trim().toLowerCase();
+      if (!normName) continue;
+      const rawKey = `${normName}::${normCity}`;
+      const resolvedKey = aliasToCanonicalKey.get(rawKey) || rawKey;
+
+      if (dedupedMap.has(resolvedKey)) {
+        const existing = dedupedMap.get(resolvedKey);
         existing.vendor_count += soc.vendor_count;
+        // Prefer verified record and lowest canonical society_id if both are verified
+        if (
+          soc.verification_status === 'verified' &&
+          existing.verification_status !== 'verified'
+        ) {
+          existing.society_id = soc.society_id;
+          existing.society_name = soc.society_name;
+          existing.verification_status = soc.verification_status;
+        }
+        const mergedAliases = new Set([...(existing.aliases || []), ...(soc.aliases || [])]);
+        if (normalizeSocietyKey(soc.society_name) !== normalizeSocietyKey(existing.society_name)) {
+          mergedAliases.add(soc.society_name);
+        }
+        existing.aliases = Array.from(mergedAliases);
       } else {
-        dedupedMap.set(key, soc);
+        dedupedMap.set(resolvedKey, { ...soc });
       }
     }
     let societies = Array.from(dedupedMap.values());

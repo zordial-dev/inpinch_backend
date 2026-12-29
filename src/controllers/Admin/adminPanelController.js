@@ -329,8 +329,15 @@ async function logout(req, res) {
 // Module 2: Societies
 async function listSocieties(req, res) {
   try {
-    const resDb = await query('SELECT * FROM societies ORDER BY society_name ASC');
-    return respond(res, 200, resDb.rows || [], 'Societies retrieved.');
+    const resDb = await query('SELECT * FROM societies ORDER BY society_name ASC, society_id ASC');
+    const seen = new Map();
+    for (const row of resDb.rows || []) {
+      const key = `${String(row.society_name || '').trim().replace(/\s+/g, ' ').toLowerCase()}::${String(row.city || '').trim().toLowerCase()}::${String(row.pincode || '').trim()}`;
+      if (!seen.has(key)) {
+        seen.set(key, row);
+      }
+    }
+    return respond(res, 200, Array.from(seen.values()), 'Societies retrieved.');
   } catch (err) {
     return sendStandardError(res, 500, 'Failed to list societies.', 'INTERNAL_SERVER_ERROR');
   }
