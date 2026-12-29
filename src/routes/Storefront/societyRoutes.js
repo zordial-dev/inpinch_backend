@@ -4,9 +4,9 @@ const societiesController = require('../../controllers/Storefront/societiesContr
 const adminPanelController = require('../../controllers/Admin/adminPanelController');
 const { authenticateAdminToken, requirePower } = require('../../middleware/adminAuth');
 
-// 3.1 List Societies (Supports Admin Search + Status filtering)
+// 3.1 List Societies (Route admin dashboard to adminPanelController; all storefront/merchant/customer requests use deduplicated getAllSocieties)
 router.get('/', (req, res, next) => {
-    if (req.query.status || req.headers.authorization) {
+    if (req.headers['x-platform-client'] === 'admin_dashboard') {
         return adminPanelController.listSocieties(req, res, next);
     }
     return societiesController.getAllSocieties(req, res, next);

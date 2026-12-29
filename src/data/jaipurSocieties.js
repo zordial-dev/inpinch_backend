@@ -221,6 +221,22 @@ const RAW_JAIPUR_SOCIETIES = [
     source_reference: 'manglamgroup.com'
   },
   {
+    society_name: 'Manglam Aananda',
+    locality: 'Mansarovar Extension',
+    address: 'Tiwari Road, Dada Gurudev Nagar, Muhana, Mansarovar Extension, Jaipur, Rajasthan 302029',
+    pincode: '302029',
+    aliases: ['Mangalam Aananda', 'Mangalam Ananda', 'Manglam Ananda'],
+    source_reference: 'magicbricks.com / manglamgroup.com'
+  },
+  {
+    society_name: 'Manglam Tarang',
+    locality: 'Mansarovar Extension',
+    address: '200 Ft. Main Road, SEZ Sanganer Link Road, Mansarovar Extension, Jaipur, Rajasthan 302029',
+    pincode: '302029',
+    aliases: ['Mangalam Tarang'],
+    source_reference: 'magicbricks.com / manglamgroup.com'
+  },
+  {
     society_name: 'Manglams Aroma',
     locality: 'Mansarovar Extension',
     address: 'Mansarovar Extension, Jaipur, Rajasthan 302020',
