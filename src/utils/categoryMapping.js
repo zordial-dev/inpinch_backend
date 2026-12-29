@@ -10,7 +10,7 @@
 const KNOWN_CATEGORY_IDS = {
   1: { category_id: 1, name: 'Restaurants & Food', slug: 'restaurants', type: 'product', parent_id: null },
   2: { category_id: 2, name: 'Grocery & Essentials', slug: 'grocery', type: 'product', parent_id: null },
-  13: { category_id: 13, name: 'Healthcare & Doctors', slug: 'healthcare', type: 'service', parent_id: null },
+  13: { category_id: 13, name: 'Healthcare', slug: 'healthcare', type: 'service', parent_id: null },
   16: { category_id: 16, name: 'Pharmacies & Chemists', slug: 'pharmacy-chemist', type: 'product', parent_id: 13 },
   18: { category_id: 18, name: 'Home Services & Repairs', slug: 'repair-services', type: 'service', parent_id: null },
   20: { category_id: 20, name: 'Plumbing & Sanitary Works', slug: 'plumbing', type: 'service', parent_id: 18 },
@@ -71,7 +71,17 @@ const CATEGORY_ALIASES = {
     'pathology labs',
     'pathology lab',
     'diagnostic center',
+    'diagnostic centres',
     'blood test'
+  ],
+  'hospitals': [
+    'hospitals',
+    'hospital'
+  ],
+  'nursing-services': [
+    'nursing services',
+    'nursing-services',
+    'nursing'
   ],
 
   // 2. Home Services & Repairs
@@ -178,10 +188,11 @@ const CATEGORY_ALIASES = {
     'bridal'
   ],
   'skincare': [
+    'dermatologists',
+    'dermatologist',
     'skincare & dermatology',
     'skincare',
     'dermatology',
-    'dermatologists',
     'skin care',
     'skin clinic'
   ],
@@ -418,7 +429,9 @@ const CATEGORY_ALIASES = {
   ],
   'business-registration': [
     'business registration & ip',
-    'business-registration'
+    'business-registration',
+    'registration consultants',
+    'registration-consultants'
   ],
 
   // 11. Pet Care & Veterinary
@@ -444,11 +457,13 @@ const CATEGORY_ALIASES = {
     'pet food'
   ],
 
-  // 12. Travel & Transport
+  // 12. Transportation & Travel + Logistics & Courier
   'travel': [
+    'transportation & travel',
     'travel & transport',
     'travel',
-    'transport'
+    'transport',
+    'transportation'
   ],
   'taxi-car-rental': [
     'taxi & car rentals',
@@ -463,9 +478,133 @@ const CATEGORY_ALIASES = {
     'tour-travel-agents',
     'travel agent'
   ],
+  'transporters': [
+    'transporters',
+    'transporter'
+  ],
+  'logistics-courier': [
+    'logistics & courier',
+    'logistics-courier',
+    'logistics'
+  ],
   'packers-movers': [
     'packers & movers',
     'packers-movers'
+  ],
+  'courier-services': [
+    'courier services',
+    'courier-services',
+    'courier'
+  ],
+
+  // 13. Education & Training
+  'education': [
+    'education & training',
+    'education & coaching',
+    'education'
+  ],
+  'computer-training-institutes': [
+    'computer training institutes',
+    'computer-training-institutes',
+    'computer training'
+  ],
+  'vocational-training': [
+    'vocational training',
+    'vocational-training'
+  ],
+
+  // 14. Home Improvement, Events, Digital & Standalone Consolidated Categories
+  'home-improvement-design': [
+    'home improvement & design',
+    'home-improvement-design',
+    'home improvement'
+  ],
+  'interior-designers': [
+    'interior designers',
+    'interior-designers',
+    'interior design'
+  ],
+  'painting-contractors': [
+    'painting contractors',
+    'painting-contractors',
+    'painting',
+    'painters'
+  ],
+  'pest-control-services': [
+    'pest control services',
+    'pest-control-services',
+    'pest control'
+  ],
+  'furniture-repair-services': [
+    'furniture repair services',
+    'furniture-repair-services',
+    'furniture repair'
+  ],
+  'fabricators': [
+    'fabricators',
+    'fabricator'
+  ],
+  'computer-laptop-repair-services': [
+    'computer & laptop repair & services',
+    'computer-laptop-repair-services',
+    'computer repair',
+    'laptop repair'
+  ],
+  'car-repair-services': [
+    'car repair & services',
+    'car-repair-services',
+    'car repair',
+    'auto repair'
+  ],
+  'events-catering-photography': [
+    'events, catering & photography',
+    'events-catering-photography',
+    'events & catering'
+  ],
+  'event-organizer': [
+    'event organizers',
+    'event organizer',
+    'event-organizer',
+    'event management'
+  ],
+  'photographers': [
+    'photographers',
+    'photographer',
+    'photography'
+  ],
+  'caterers': [
+    'caterers',
+    'catering',
+    'caterer'
+  ],
+  'digital-print-services': [
+    'digital & print services',
+    'digital-print-services'
+  ],
+  'internet-website-designers': [
+    'website designers',
+    'internet website designers',
+    'internet-website-designers',
+    'web designers'
+  ],
+  'printing-publishing-services': [
+    'printing & publishing services',
+    'printing-publishing-services',
+    'printing'
+  ],
+  'security-system': [
+    'security & surveillance',
+    'security system',
+    'security-system',
+    'cctv',
+    'security'
+  ],
+  'scrap-dealers': [
+    'scrap dealers & buyers',
+    'scrap dealers',
+    'scrap-dealers',
+    'scrap buyers',
+    'scrap-buyers'
   ]
 };
 
