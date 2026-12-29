@@ -18,43 +18,96 @@ function resolveSocietyPincode(rawPin, address = '', location = '') {
  */
 async function getAllSocieties(req, res) {
   try {
-    const { search, page, limit, pincode, radius_km, radiusKm, lat, lng, latitude, longitude } = req.query;
+    const {
+      search,
+      q: qParam,
+      city,
+      locality,
+      area,
+      status,
+      verified,
+      verification_status,
+      autocomplete,
+      page,
+      limit,
+      pincode,
+      radius_km,
+      radiusKm,
+      lat,
+      lng,
+      latitude,
+      longitude
+    } = req.query;
+    const isAutocomplete = String(autocomplete || '').toLowerCase() === 'true' || autocomplete === '1';
     const isPaginated = page !== undefined || limit !== undefined;
 
-    const pageNum = parseInt(page || 1, 10);
-    const limitNum = parseInt(limit || 24, 10);
+    const pageNum = Math.max(1, parseInt(page || 1, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit || (isAutocomplete ? 15 : 24), 10) || 24));
     const offset = (pageNum - 1) * limitNum;
 
     const startTime = performance.now();
 
+    const targetStatus = String(status || 'active').trim().toLowerCase();
+    const searchKeyword = String(search || qParam || '').trim().toLowerCase();
+    const targetCity = String(city || '').trim().toLowerCase();
+    const targetLocality = String(locality || area || '').trim().toLowerCase();
+    const targetVerification = String(
+      verification_status || (String(verified || '').toLowerCase() === 'true' ? 'verified' : '')
+    ).trim().toLowerCase();
+
     let sql = `
       SELECT s.society_id, 
              s.society_name, 
+             COALESCE(NULLIF(TRIM(s.normalized_name), ''), LOWER(TRIM(s.society_name))) as normalized_name,
              s.location, 
              COALESCE(s.address, s.location) as address,
              COALESCE(s.city, 'Noida') as city,
              COALESCE(s.state, 'Uttar Pradesh') as state,
+             COALESCE(NULLIF(TRIM(s.country), ''), 'India') as country,
              COALESCE(s.public_id, 'SOC-' || s.society_id) as public_id,
              COALESCE(NULLIF(TRIM(s.pincode), ''), '201310') as pincode,
              s.latitude,
              s.longitude,
+             COALESCE(NULLIF(TRIM(s.verification_status), ''), 'verified') as verification_status,
+             s.source_reference,
+             s.aliases,
+             COALESCE(NULLIF(TRIM(s.status), ''), 'active') as status,
              COALESCE(s.total_flats, 500) as total_flats,
              COALESCE(s.secretary_name, 'Society Secretary') as secretary_name,
              COALESCE(s.secretary_mobile, '9876543210') as secretary_mobile,
              COUNT(DISTINCT CASE WHEN v.status = 'ACTIVE' THEN v.vendor_id END) as vendor_count
       FROM societies s
       LEFT JOIN vendors v ON s.society_id = v.society_id AND v.status = 'ACTIVE'
-      WHERE s.status = 'active'
+      WHERE LOWER(COALESCE(s.status, 'active')) = ?
     `;
-    const params = [];
-    if (search) {
-      const q = `%${search.toLowerCase()}%`;
+    const params = [targetStatus];
+
+    if (targetCity) {
+      sql += ` AND LOWER(TRIM(COALESCE(s.city, ''))) = ?`;
+      params.push(targetCity);
+    }
+
+    if (targetLocality) {
+      sql += ` AND (LOWER(TRIM(COALESCE(s.location, ''))) LIKE ? OR LOWER(COALESCE(s.address, '')) LIKE ?)`;
+      params.push(`%${targetLocality}%`, `%${targetLocality}%`);
+    }
+
+    if (targetVerification) {
+      sql += ` AND LOWER(TRIM(COALESCE(s.verification_status, 'verified'))) = ?`;
+      params.push(targetVerification);
+    }
+
+    if (searchKeyword) {
+      const q = `%${searchKeyword}%`;
       sql += `
         AND (
           LOWER(s.society_name) LIKE ?
-          OR LOWER(s.location) LIKE ?
+          OR LOWER(COALESCE(s.normalized_name, '')) LIKE ?
+          OR LOWER(COALESCE(s.location, '')) LIKE ?
+          OR LOWER(COALESCE(s.city, '')) LIKE ?
           OR LOWER(COALESCE(s.pincode, '')) LIKE ?
-          OR LOWER(s.secretary_name) LIKE ?
+          OR LOWER(COALESCE(s.secretary_name, '')) LIKE ?
+          OR LOWER(ARRAY_TO_STRING(COALESCE(s.aliases, '{}'), ' ')) LIKE ?
           OR EXISTS (
               SELECT 1 FROM vendors sv
               WHERE sv.society_id = s.society_id
@@ -63,23 +116,30 @@ async function getAllSocieties(req, res) {
           )
         )
       `;
-      params.push(q, q, q, q, q, q);
+      params.push(q, q, q, q, q, q, q, q, q);
     }
-    sql += ` GROUP BY s.society_id, s.society_name, s.location, s.address, s.city, s.state, s.public_id, s.pincode, s.latitude, s.longitude, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
+    sql += ` GROUP BY s.society_id, s.society_name, s.normalized_name, s.location, s.address, s.city, s.state, s.country, s.public_id, s.pincode, s.latitude, s.longitude, s.verification_status, s.source_reference, s.aliases, s.status, s.total_flats, s.secretary_name, s.secretary_mobile ORDER BY s.society_name ASC`;
 
     const result = await query(sql, params);
 
     const rawSocieties = result.rows.map(soc => ({
       society_id: Number(soc.society_id),
       society_name: String(soc.society_name || '').trim().replace(/\s+/g, ' '),
+      normalized_name: String(soc.normalized_name || soc.society_name || '').trim().replace(/\s+/g, ' ').toLowerCase(),
       location: soc.location,
+      locality: soc.location || '',
       address: soc.address || soc.location,
       city: soc.city || '',
       state: soc.state || '',
+      country: soc.country || 'India',
       public_id: soc.public_id || `GW-${soc.society_id}`,
       pincode: resolveSocietyPincode(soc.pincode, soc.address, soc.location),
       latitude: soc.latitude !== undefined && soc.latitude !== null ? Number(soc.latitude) : null,
       longitude: soc.longitude !== undefined && soc.longitude !== null ? Number(soc.longitude) : null,
+      verification_status: soc.verification_status || 'verified',
+      source_reference: soc.source_reference || null,
+      aliases: Array.isArray(soc.aliases) ? soc.aliases : [],
+      status: soc.status || 'active',
       total_flats: Number(soc.total_flats || 0),
       image_url: soc.image_url || '',
       secretary_name: soc.secretary_name || '',
@@ -148,15 +208,31 @@ async function getAllSocieties(req, res) {
     }
 
     const total_records = societies.length;
-    if (isPaginated) {
+    if (isPaginated || isAutocomplete) {
       societies = societies.slice(offset, offset + limitNum);
     }
 
     const endTime = performance.now();
-    if (search) {
+    if (searchKeyword) {
       console.log(`societies search query time: ${endTime - startTime}`);
     } else {
       console.log(`societies query time: ${endTime - startTime}`);
+    }
+
+    if (isAutocomplete) {
+      return res.status(200).json({
+        success: true,
+        total: total_records,
+        suggestions: societies.map(s => ({
+          society_id: s.society_id,
+          society_name: s.society_name,
+          locality: s.locality,
+          city: s.city,
+          state: s.state,
+          pincode: s.pincode
+        })),
+        data: societies
+      });
     }
 
     if (isPaginated) {
@@ -257,10 +333,11 @@ async function createSociety(req, res) {
       });
     }
 
+    const normalized_name = society_name.toLowerCase();
     const result = await query(
-      `INSERT INTO societies (society_name, location, address, city, state, pincode, secretary_name, secretary_mobile) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-      [society_name, location, address, city, state, pincode, secretary_name, secretary_mobile]
+      `INSERT INTO societies (society_name, normalized_name, location, address, city, state, country, pincode, secretary_name, secretary_mobile, verification_status) 
+       VALUES (?, ?, ?, ?, ?, ?, 'India', ?, ?, ?, 'pending') RETURNING *`,
+      [society_name, normalized_name, location, address, city, state, pincode, secretary_name, secretary_mobile]
     );
     memoryCache.clear();
 

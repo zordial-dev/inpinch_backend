@@ -251,6 +251,10 @@ async function createIndexes() {
     'CREATE INDEX IF NOT EXISTS idx_societies_trgm_name ON societies USING gin (LOWER(society_name) gin_trgm_ops)',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_societies_unique_norm_name_city_pin ON societies (LOWER(TRIM(society_name)), LOWER(TRIM(COALESCE(city, \'\'))), TRIM(COALESCE(pincode, \'\')))',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_unique_norm_area_city_pin ON locations (LOWER(TRIM(area)), LOWER(TRIM(COALESCE(city, \'\'))), TRIM(COALESCE(pincode, \'\')))',
+    'CREATE INDEX IF NOT EXISTS idx_societies_city ON societies (LOWER(TRIM(COALESCE(city, \'\'))))',
+    'CREATE INDEX IF NOT EXISTS idx_societies_locality ON societies (LOWER(TRIM(COALESCE(location, \'\'))))',
+    'CREATE INDEX IF NOT EXISTS idx_societies_verification_status ON societies (LOWER(TRIM(COALESCE(verification_status, \'\'))))',
+    'CREATE INDEX IF NOT EXISTS idx_societies_normalized_name ON societies (normalized_name)',
 
     // Indexes for Vendors
     'CREATE INDEX IF NOT EXISTS idx_vendors_name ON vendors (vendor_name)',
@@ -313,6 +317,12 @@ async function setupTablesPg() {
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS pincode VARCHAR(20)`,
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS secretary_name VARCHAR(255) DEFAULT 'Society Secretary'`,
     `ALTER TABLE societies ADD COLUMN IF NOT EXISTS secretary_mobile VARCHAR(20) DEFAULT '9876543210'`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS normalized_name VARCHAR(255)`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS country VARCHAR(100) DEFAULT 'India'`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS source_reference TEXT`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'verified'`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS aliases TEXT[] DEFAULT '{}'`,
+    `ALTER TABLE societies ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS owner_name VARCHAR(255)`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin VARCHAR(50)`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS opening_time VARCHAR(20) DEFAULT '08:00 AM'`,
@@ -1185,6 +1195,14 @@ async function seedInitialData() {
     }
   } catch (citySeedErr) {
     console.warn('[Seed Error Cities]:', citySeedErr.message);
+  }
+
+  // Idempotently seed Verified Jaipur Residential Societies Dataset
+  try {
+    const { seedJaipurSocieties } = require('../data/jaipurSocieties');
+    await seedJaipurSocieties(query);
+  } catch (jaipurSeedErr) {
+    console.warn('[Seed Error Jaipur Societies]:', jaipurSeedErr.message);
   }
 
   // Idempotently seed Justdial-Style Categories & Subcategories
