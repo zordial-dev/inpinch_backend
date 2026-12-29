@@ -1215,13 +1215,16 @@ async function seedInitialData() {
     console.warn('[Seed Error Jaipur Societies]:', jaipurSeedErr.message);
   }
 
-  // Idempotently seed Justdial-Style Categories & Subcategories
+  // Idempotently seed & reorganize Consolidated Business Categories & Subcategories
   try {
     const { DISCOVERY_CATEGORIES } = require('../data/discoveryCategories');
-    const existingCatsRes = await pgPool.query('SELECT COUNT(*) AS total FROM categories').catch(() => ({ rows: [{ total: 0 }] }));
-    const existingCatCount = parseInt(existingCatsRes.rows?.[0]?.total || 0, 10);
 
-    if (Array.isArray(DISCOVERY_CATEGORIES) && existingCatCount < 10) {
+    // Deactivate removed/consolidated legacy slugs without deleting referenced rows
+    await pgPool.query(
+      `UPDATE categories SET is_active = FALSE WHERE slug IN ('hobbies', 'scrap-buyers', 'registration-consultants')`
+    ).catch(() => {});
+
+    if (Array.isArray(DISCOVERY_CATEGORIES)) {
       for (const cat of DISCOVERY_CATEGORIES) {
         const catRes = await pgPool.query(`
           INSERT INTO categories (name, slug, type, parent_id, icon_url, image_url, display_order, is_active)
@@ -1229,40 +1232,29 @@ async function seedInitialData() {
           ON CONFLICT (slug) DO UPDATE SET 
             name = EXCLUDED.name,
             type = EXCLUDED.type,
-            icon_url = EXCLUDED.icon_url,
-            image_url = EXCLUDED.image_url,
-            display_order = EXCLUDED.display_order
+            parent_id = NULL,
+            icon_url = COALESCE(EXCLUDED.icon_url, categories.icon_url),
+            image_url = COALESCE(EXCLUDED.image_url, categories.image_url),
+            display_order = EXCLUDED.display_order,
+            is_active = TRUE
           RETURNING category_id;
         `, [cat.name, cat.slug, cat.type || 'all', cat.icon_url, cat.image_url, cat.display_order || 0]).catch(() => ({ rows: [] }));
 
         const parentId = catRes.rows?.[0]?.category_id;
         if (parentId && Array.isArray(cat.subcategories) && cat.subcategories.length > 0) {
-          const subPlaceholders = [];
-          const subParams = [];
-          cat.subcategories.forEach((sub, sIdx) => {
-            const o = sIdx * 4;
-            subPlaceholders.push(`($${o + 1}, $${o + 2}, $${o + 3}, $${o + 4}, 0, TRUE)`);
-            subParams.push(sub.name, sub.slug, cat.type || 'all', parentId);
-          });
-
-          await pgPool.query(`
-            INSERT INTO categories (name, slug, type, parent_id, display_order, is_active)
-            VALUES ${subPlaceholders.join(', ')}
-            ON CONFLICT (slug) DO UPDATE SET 
-              name = EXCLUDED.name,
-              parent_id = EXCLUDED.parent_id,
-              type = EXCLUDED.type;
-          `, subParams).catch((err) => { console.warn('[Seed Subcat Error]:', err.message); });
+          for (let sIdx = 0; sIdx < cat.subcategories.length; sIdx++) {
+            const sub = cat.subcategories[sIdx];
+            await pgPool.query(`
+              INSERT INTO categories (name, slug, type, parent_id, display_order, is_active)
+              VALUES ($1, $2, $3, $4, $5, TRUE)
+              ON CONFLICT (slug) DO UPDATE SET
+                name = EXCLUDED.name,
+                parent_id = EXCLUDED.parent_id,
+                display_order = EXCLUDED.display_order,
+                is_active = TRUE;
+            `, [sub.name, sub.slug, cat.type || 'all', parentId, sIdx + 1]).catch(() => {});
+          }
         }
-      }
-    } else if (Array.isArray(DISCOVERY_CATEGORIES)) {
-      // Idempotently insert any newly added categories without overwriting existing rows
-      for (const cat of DISCOVERY_CATEGORIES) {
-        await pgPool.query(`
-          INSERT INTO categories (name, slug, type, parent_id, icon_url, image_url, display_order, is_active)
-          VALUES ($1, $2, $3, NULL, $4, $5, $6, TRUE)
-          ON CONFLICT (slug) DO NOTHING;
-        `, [cat.name, cat.slug, cat.type || 'all', cat.icon_url || null, cat.image_url || null, cat.display_order || 0]).catch(() => {});
       }
     }
   } catch (catSeedErr) {
