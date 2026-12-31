@@ -1562,6 +1562,7 @@ async function getMerchantById(req, res) {
       SELECT 
         v.vendor_id, v.public_id, v.society_id, v.vendor_name, v.store_name, v.owner_name,
         v.email, v.phone_number, v.whatsapp_number, v.shop_number, v.shop_image, v.logo,
+        v.banner_image, v.owner_photo,
         v.category, v.address, v.city, v.state, v.pincode, v.area, v.description,
         v.opening_time, v.closing_time, v.status, v.vendor_type,
         v.avg_rating, v.rating_count,
@@ -1600,6 +1601,12 @@ async function getMerchantById(req, res) {
     const rawImage = vendor.logo || vendor.shop_image || null;
     const finalImage = rawImage
       ? (typeof normalizeImageUrl === 'function' ? normalizeImageUrl(rawImage) : rawImage)
+      : null;
+    const finalBanner = vendor.banner_image
+      ? (typeof normalizeImageUrl === 'function' ? normalizeImageUrl(vendor.banner_image) : vendor.banner_image)
+      : null;
+    const finalOwnerPhoto = vendor.owner_photo
+      ? (typeof normalizeImageUrl === 'function' ? normalizeImageUrl(vendor.owner_photo) : vendor.owner_photo)
       : null;
 
     const isSubActive = Boolean(vendor.is_subscription_active);
@@ -1735,6 +1742,13 @@ async function getMerchantById(req, res) {
       shop_image: finalImage,
       image: finalImage,
       image_url: finalImage,
+      banner_image: finalBanner,
+      store_banner: finalBanner,
+      banner_url: finalBanner,
+      cover_image: finalBanner,
+      shop_banner: finalBanner,
+      owner_photo: finalOwnerPhoto,
+      owner_image: finalOwnerPhoto,
       opening_time: vendor.opening_time,
       closing_time: vendor.closing_time,
       rating: rating,

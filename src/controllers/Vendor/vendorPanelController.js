@@ -381,49 +381,17 @@ async function updateItem(req, res) {
         }
 
         const existingItem = existingItemRes.rows[0];
-        const existingImg = typeof existingItem.image_url === 'string' ? existingItem.image_url.trim() : '';
-        const existingHasValidImage = Boolean(existingImg && existingImg !== DEFAULT_PRODUCT_SERVICE_IMAGE);
-
         const candidateImg = uploadedUrl !== null ? uploadedUrl : rawImg;
         let normalizedImg = undefined;
 
-        if (candidateImg !== undefined) {
-            // A new image was sent (file, base64, or string URL)
-            if (!candidateImg || typeof candidateImg !== 'string' || !candidateImg.trim()) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'Product image is required.',
-                    message: 'Product image is required.',
-                    code: 'VALIDATION_ERROR',
-                    errors: {
-                        image_url: 'Product image is required.'
-                    }
-                });
+        if (candidateImg !== undefined && typeof candidateImg === 'string' && candidateImg.trim() !== '') {
+            // A new non-empty image was sent (file, base64, or string URL)
+            const resolved = await resolveImageUrl(candidateImg, null);
+            if (resolved && resolved !== DEFAULT_PRODUCT_SERVICE_IMAGE) {
+                normalizedImg = resolved;
             }
-            normalizedImg = await resolveImageUrl(candidateImg, null);
-            if (!normalizedImg || normalizedImg === DEFAULT_PRODUCT_SERVICE_IMAGE) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'Product image is required.',
-                    message: 'Product image is required.',
-                    code: 'VALIDATION_ERROR',
-                    errors: {
-                        image_url: 'Product image is required.'
-                    }
-                });
-            }
-        } else if (!existingHasValidImage) {
-            // Existing item has no image (or default placeholder), and no image was provided when saving
-            return res.status(400).json({
-                success: false,
-                error: 'Product image is required.',
-                message: 'Product image is required.',
-                code: 'VALIDATION_ERROR',
-                errors: {
-                    image_url: 'Product image is required.'
-                }
-            });
         }
+        // When no replacement image is supplied (or empty string is sent), existingItem.image_url is preserved unchanged.
 
         // Dynamic SQL builder to update ONLY provided fields
         const fields = [];
