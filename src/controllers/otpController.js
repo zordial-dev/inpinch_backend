@@ -832,6 +832,7 @@ module.exports = {
   verifyOtp: verifyOtpController,
   sendOtpController,
   verifyOtpController,
-  verifyOtpForReset
+  verifyOtpForReset,
+  verifyChannelOtp: verifyOtpForReset
 };
 

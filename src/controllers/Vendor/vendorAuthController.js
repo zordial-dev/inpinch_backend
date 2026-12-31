@@ -4,7 +4,9 @@ const { hashPassword, comparePassword, generateTokens, generateOTP, verifyOTP } 
 const { recordVendorFieldChanges } = require('../../services/vendorDiffService');
 const { sendOTP: sendCentralOTP, verifyOTP: verifyCentralOTP, formatSmsErrorResponse } = require('../../services/messageCentralService');
 const { sendWhatsAppOtp, formatWhatsAppErrorResponse } = require('../../services/whatsappService');
-const { verifyOtpForReset } = require('../otpController');
+const { verifyOtpForReset, verifyChannelOtp } = require('../otpController');
+const vendorService = require('../../services/vendorService');
+const crypto = require('crypto');
 const { generateUniquePublicId } = require('../../utils/idGenerator');
 const {
   validateBankDetailsPayload,
@@ -39,9 +41,10 @@ async function registerVendor(req, res) {
       body.storeName || body.shopName || body.businessName || ''
     ).trim();
 
-    const email = String(
+    const rawEmailInput = String(
       body.email || body.email_address || body.emailAddress || ''
     ).trim();
+    const email = rawEmailInput || null;
 
     const password = String(
       body.password || body.pass || body.create_password || ''
@@ -51,6 +54,11 @@ async function registerVendor(req, res) {
       body.phone_number || body.mobile_number || body.mobile ||
       body.phone || body.phoneNumber || body.mobileNumber || ''
     ).trim();
+
+    const otp = String(body.otp || body.code || body.otp_code || '').trim();
+    const otpChannel = body.channel || body.delivery_channel || body.method || body.otp_channel || 'sms';
+    const verificationId = body.verification_id || body.verificationId || '';
+    const countryCode = body.country_code || body.countryCode || body.country || body.dial_code || '';
 
     const area = String(
       body.area || body.society_name || body.location_name || body.society || ''
@@ -68,9 +76,10 @@ async function registerVendor(req, res) {
       body.shop_number || body.shopNumber || body.shop_no || ''
     ).trim();
 
-    const shop_image = String(
+    const rawShopImage = String(
       body.shop_image || body.logo || body.shop_images?.[0] || body.images?.[0] || body.shopImage || ''
     ).trim();
+    const shop_image = rawShopImage || null;
 
     // Optional Bank Details Validation
     const bankValidation = validateBankDetailsPayload({
@@ -83,21 +92,11 @@ async function registerVendor(req, res) {
     const account_number = bankValidation.normalized.account_number;
     const ifsc_code = bankValidation.normalized.ifsc_code;
 
-    // Comprehensive Field-Level Validations
+    // Comprehensive Field-Level Validations (Email, Password & Photo are OPTIONAL in 6th Jan OTP flow)
     const fieldErrors = {};
 
-    if (!vendor_name) {
-      fieldErrors.vendor_name = 'Vendor / owner_name is required for registration.';
-    }
-
-    if (!store_name) {
-      fieldErrors.store_name = 'Store / shop_name is required for registration.';
-    }
-
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email) {
-      fieldErrors.email = 'Email address is required for registration.';
-    } else if (!emailRegex.test(email)) {
+    if (email && !emailRegex.test(email)) {
       fieldErrors.email = 'Please provide a valid email address.';
     }
 
@@ -108,45 +107,26 @@ async function registerVendor(req, res) {
       fieldErrors.phone_number = 'Phone number must be at least 10 digits.';
     }
 
+    if (!otp) {
+      fieldErrors.otp = 'Mobile OTP is required for merchant registration.';
+    }
+
     const minPassLength = authConfig?.password?.minPasswordLength || 6;
-    if (!password) {
-      fieldErrors.password = 'Password is a mandatory field for vendor registration.';
-    } else if (password.length < minPassLength) {
+    if (password && password.length < minPassLength) {
       fieldErrors.password = `Password must be at least ${minPassLength} characters long.`;
     }
 
-    if (!area) {
-      fieldErrors.area = 'Area / location is a mandatory field for vendor registration.';
-    }
-
-    if (!city) {
-      fieldErrors.city = 'City is a mandatory field for vendor registration.';
-    }
-
-    if (!state) {
-      fieldErrors.state = 'State is a mandatory field for vendor registration.';
-    }
-
     const cleanPincode = pincode.replace(/\s/g, '');
-    if (!pincode) {
-      fieldErrors.pincode = 'Pincode is a mandatory field for vendor registration.';
-    } else if (!/^\d{6}$/.test(cleanPincode)) {
+    if (pincode && !/^\d{6}$/.test(cleanPincode)) {
       fieldErrors.pincode = 'Pincode must be a valid 6-digit number.';
     }
 
     const cleanWaDigits = whatsapp_number.replace(/\D/g, '');
-    if (!whatsapp_number) {
-      fieldErrors.whatsapp_number = 'WhatsApp number is a mandatory field for vendor registration.';
-    } else if (cleanWaDigits.length < 10) {
+    if (whatsapp_number && cleanWaDigits.length < 10) {
       fieldErrors.whatsapp_number = 'WhatsApp number must be at least 10 digits.';
     }
 
-    if (!shop_image) {
-      fieldErrors.shop_image = 'Shop photo / image is a mandatory field for vendor registration.';
-    }
-
     // Shop number is OPTIONAL.
-    // If provided, validate format (must be a string up to 100 characters)
     if (shop_number && shop_number.length > 100) {
       fieldErrors.shop_number = 'Shop number must be under 100 characters.';
     }
@@ -226,6 +206,23 @@ async function registerVendor(req, res) {
       });
     }
 
+    // Mandatory Backend Mobile OTP Verification (prevents unverified / bypassed / reused OTP registration)
+    const otpCheck = await verifyChannelOtp({
+      phone: phone_number,
+      otp,
+      channel: otpChannel,
+      verificationId,
+      countryCode
+    });
+    if (!otpCheck.valid) {
+      return res.status(otpCheck.status || 400).json({
+        success: false,
+        code: otpCheck.code || 'INVALID_OTP',
+        error: otpCheck.error,
+        message: otpCheck.error
+      });
+    }
+
     // Store GSTIN & PAN exactly as provided (both are completely optional; vendor can register without either)
     let gstin = String(body.gstin || body.gst_number || body.gstNumber || body.gst || '').trim().toUpperCase();
     let pan_number = String(body.pan_number || body.pan || body.panNumber || '').trim().toUpperCase();
@@ -237,13 +234,21 @@ async function registerVendor(req, res) {
 
     // Check if active/non-deleted vendor already exists
     const cleanPhone = phone_number.replace(/\D/g, '').slice(-10);
-    const existingCheck = await query(
-      `SELECT * FROM vendors
-       WHERE (phone_number = ? OR phone_number LIKE ? OR LOWER(email) = LOWER(?))
-         AND deleted_at IS NULL
-         AND UPPER(COALESCE(status, '')) != 'DELETED'`,
-      [phone_number, `%${cleanPhone}`, email]
-    );
+    const existingCheck = email
+      ? await query(
+          `SELECT * FROM vendors
+           WHERE (phone_number = ? OR phone_number LIKE ? OR LOWER(email) = LOWER(?))
+             AND deleted_at IS NULL
+             AND UPPER(COALESCE(status, '')) != 'DELETED'`,
+          [phone_number, `%${cleanPhone}`, email]
+        )
+      : await query(
+          `SELECT * FROM vendors
+           WHERE (phone_number = ? OR phone_number LIKE ?)
+             AND deleted_at IS NULL
+             AND UPPER(COALESCE(status, '')) != 'DELETED'`,
+          [phone_number, `%${cleanPhone}`]
+        );
 
     let existingVendor = existingCheck.rows && existingCheck.rows.length > 0 ? existingCheck.rows[0] : null;
     if (existingVendor) {
@@ -257,79 +262,113 @@ async function registerVendor(req, res) {
     }
 
     // Optional Fields
+    const finalVendorName = vendor_name || 'Merchant';
+    const finalStoreName = store_name || 'My Store';
+    const finalWhatsapp = whatsapp_number || phone_number;
     const category = String(body.category || body.business_category || body.businessCategory || 'General').trim();
     const bank_name = bankValidation.normalized.bank_name || String(body.bank_name || body.bankName || body.bank || '').trim();
-    const account_holder_name = bankValidation.normalized.account_holder_name || String(body.account_holder_name || body.accountHolderName || (bankValidation.hasBankDetails ? vendor_name : '')).trim();
+    const account_holder_name = bankValidation.normalized.account_holder_name || String(body.account_holder_name || body.accountHolderName || (bankValidation.hasBankDetails ? finalVendorName : '')).trim();
     const upi_id = String(body.upi_id || body.upiId || body.upi || '').trim();
     const qr_code = String(body.qr_code || body.qr_code_url || body.upi_qr_code || body.qrCodeUrl || '').trim();
 
-    const hashedPassword = await hashPassword(password);
-    const defaultDesc = `Welcome to ${store_name}! ${category} daily essentials sourced for InPinch residents.`;
+    const hashedPassword = password ? await hashPassword(password) : null;
+    const userPlaceholderHash = hashedPassword || await hashPassword(crypto.randomBytes(32).toString('hex'));
+    const defaultDesc = `Welcome to ${finalStoreName}! ${category} daily essentials sourced for InPinch residents.`;
 
+    // Resolve & validate City (if city_id or city provided)
+    let resolvedCityName = city;
+    let resolvedStateName = state;
+    if (body.city_id !== undefined && body.city_id !== null && String(body.city_id).trim() !== '') {
+      const cRes = await query(`SELECT city_id, name, state FROM cities WHERE city_id = ? LIMIT 1`, [Number(body.city_id)]).catch(() => ({ rows: [] }));
+      if (!cRes.rows || cRes.rows.length === 0) {
+        return res.status(400).json({ success: false, error: 'Invalid city_id.', errors: { city_id: 'Invalid city_id.' } });
+      }
+      resolvedCityName = resolvedCityName || cRes.rows[0].name;
+      resolvedStateName = resolvedStateName || cRes.rows[0].state;
+    }
+
+    // Resolve & validate Society (never create duplicate societies; verify society belongs to selected city)
     let society_id = null;
     let resolvedSocName = '';
-    const rawSociety = body.society_id || body.societyId || body.society || body.society_name || body.societyName || body.area || body.location;
+    let resolvedSocPincode = '';
+    let resolvedSocLocation = '';
+    const rawSocietyId = body.society_id ?? body.societyId;
+    const rawSociety = rawSocietyId ?? body.society ?? body.society_name ?? body.societyName;
 
-    if (typeof rawSociety === 'number' && rawSociety > 0) {
-      society_id = rawSociety;
-      const socNameRes = await query(`SELECT society_name FROM societies WHERE society_id = ?`, [society_id]).catch(() => ({ rows: [] }));
-      if (socNameRes.rows && socNameRes.rows.length > 0) {
-        resolvedSocName = socNameRes.rows[0].society_name;
-      }
-    } else if (rawSociety) {
+    if (rawSociety !== undefined && rawSociety !== null && String(rawSociety).trim() !== '') {
       const rawStr = String(rawSociety).trim();
+      let socRes;
       if (/^\d+$/.test(rawStr)) {
-        society_id = parseInt(rawStr, 10);
-        const socNameRes = await query(`SELECT society_name FROM societies WHERE society_id = ?`, [society_id]).catch(() => ({ rows: [] }));
-        if (socNameRes.rows && socNameRes.rows.length > 0) {
-          resolvedSocName = socNameRes.rows[0].society_name;
+        socRes = await query(
+          `SELECT society_id, society_name, city, state, pincode, location FROM societies WHERE society_id = ? AND LOWER(COALESCE(status, 'active')) = 'active' LIMIT 1`,
+          [parseInt(rawStr, 10)]
+        ).catch(() => ({ rows: [] }));
+        if (!socRes.rows || socRes.rows.length === 0) {
+          return res.status(400).json({ success: false, error: 'Invalid or inactive society_id.', errors: { society_id: 'Invalid or inactive society_id.' } });
         }
       } else {
-        const normalizedSocName = rawStr.trim().replace(/\s+/g, ' ');
-        resolvedSocName = normalizedSocName;
-        const foundSoc = await query(
-          `SELECT society_id, society_name FROM societies
+        const normalizedSocName = rawStr.replace(/\s+/g, ' ');
+        socRes = await query(
+          `SELECT society_id, society_name, city, state, pincode, location FROM societies
            WHERE LOWER(TRIM(society_name)) = LOWER(TRIM(?))
-             AND (
-               LOWER(TRIM(COALESCE(city, ''))) = LOWER(TRIM(?))
-               OR (TRIM(COALESCE(pincode, '')) != '' AND TRIM(COALESCE(pincode, '')) = TRIM(?))
-               OR ? = ''
-             )
-           ORDER BY society_id ASC
-           LIMIT 1`,
-          [normalizedSocName, String(city || '').trim(), String(pincode || '').trim(), String(city || '').trim()]
-        );
-        if (foundSoc.rows && foundSoc.rows.length > 0) {
-          society_id = Number(foundSoc.rows[0].society_id);
-          resolvedSocName = foundSoc.rows[0].society_name;
-        } else {
-          const rawAddressStr = String(body.address || body.full_address || body.shop_address || body.address_line || '').trim();
-          const newSocLocation = rawAddressStr ? `${rawAddressStr}, ${city || 'City'}` : (city || 'Local Area');
-          const newSocCity = String(city || 'Noida').trim();
-          const newSocState = String(state || 'Uttar Pradesh').trim();
-          const newSocPincode = String(pincode || '201310').trim();
-          const newSocAddress = rawAddressStr || newSocLocation;
-          const newSocRes = await query(
-            `INSERT INTO societies (society_name, location, address, city, state, pincode, secretary_name, secretary_mobile, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active') RETURNING society_id, society_name`,
-            [normalizedSocName, newSocLocation, newSocAddress, newSocCity, newSocState, newSocPincode, vendor_name, phone_number]
-          );
-          society_id = Number(newSocRes.rows[0]?.society_id || newSocRes.insertId || null);
-          if (newSocRes.rows[0]?.society_name) {
-            resolvedSocName = newSocRes.rows[0].society_name;
-          }
+             AND LOWER(COALESCE(status, 'active')) = 'active'
+           ORDER BY society_id ASC LIMIT 1`,
+          [normalizedSocName]
+        ).catch(() => ({ rows: [] }));
+        if (!socRes.rows || socRes.rows.length === 0) {
+          return res.status(400).json({ success: false, error: 'Selected society was not found. Please select a valid society from the list.', errors: { society_id: 'Selected society was not found.' } });
         }
       }
+
+      const socRow = socRes.rows[0];
+      if (resolvedCityName && socRow.city && socRow.city.trim().toLowerCase() !== resolvedCityName.trim().toLowerCase()) {
+        return res.status(400).json({
+          success: false,
+          error: `Selected society "${socRow.society_name}" does not belong to city "${resolvedCityName}".`,
+          errors: { society_id: 'Selected society does not belong to the selected city.' }
+        });
+      }
+      society_id = Number(socRow.society_id);
+      resolvedSocName = socRow.society_name;
+      resolvedCityName = resolvedCityName || socRow.city || '';
+      resolvedStateName = resolvedStateName || socRow.state || '';
+      resolvedSocPincode = socRow.pincode || '';
+      resolvedSocLocation = socRow.location || socRow.society_name;
     }
 
     const address = String(body.address || body.full_address || body.shop_address || body.address_line || '').trim();
-    const vendorLocation = String(body.location || body.area || body.location_name || address || '').trim();
-    const vendorCity = String(body.city || city || '').trim();
-    const vendorState = String(body.state || state || '').trim();
-    const vendorPincode = String(body.pincode || pincode || '').trim();
+    const vendorLocation = String(body.location || body.area || body.location_name || resolvedSocLocation || address || '').trim();
+    const vendorCity = String(resolvedCityName || '').trim();
+    const vendorState = String(resolvedStateName || '').trim();
+    const vendorPincode = String(pincode || resolvedSocPincode || '').trim();
 
-    const rawVendorType = String(body.vendor_type || body.vendorType || body.business_type || 'product').toLowerCase().trim();
-    const vendor_type = rawVendorType === 'service' ? 'service' : 'product';
+    const rawVendorTypeInput = body.vendor_type ?? body.vendorType ?? body.business_type ?? body.selling_type ?? body.sellingType;
+    const hasExplicitBusinessType = rawVendorTypeInput !== undefined && rawVendorTypeInput !== null && String(rawVendorTypeInput).trim() !== '';
+    let vendor_type = 'product';
+    if (hasExplicitBusinessType) {
+      const vt = String(rawVendorTypeInput).toLowerCase().trim();
+      vendor_type = ['service', 'services', 'selling_services'].includes(vt) ? 'service' : 'product';
+    }
     const can_add_items = vendor_type === 'product';
+
+    // Validate category compatibility if an explicit category was supplied
+    let resolvedCategory = category;
+    if (category && category.toLowerCase() !== 'general') {
+      resolvedCategory = await vendorService.validateAndResolveCategoryForMerchant(category, vendor_type);
+    }
+
+    const completionInfo = vendorService.computeMerchantProfileCompletion({
+      store_name: finalStoreName,
+      owner_name: finalVendorName,
+      vendor_name: finalVendorName,
+      phone_number,
+      city: vendorCity,
+      society_id,
+      area: vendorLocation,
+      pincode: vendorPincode,
+      category: resolvedCategory,
+      business_type_selected: hasExplicitBusinessType
+    });
 
     // When bank details are omitted, vendor store defaults to COD only and payout_status = BANK_DETAILS_REQUIRED.
     const hasBankDetails = Boolean(account_number && ifsc_code);
@@ -359,9 +398,10 @@ async function registerVendor(req, res) {
                     bank_details_updated_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE bank_details_updated_at END,
                     society_id = COALESCE(?, society_id), area = COALESCE(NULLIF(?, ''), area),
                     latitude = COALESCE(?, latitude), longitude = COALESCE(?, longitude),
+                    profile_completed = ?, business_type_selected = ?,
                     status = 'PENDING', has_resubmitted = TRUE, resubmitted_at = CURRENT_TIMESTAMP
                  WHERE vendor_id = ?`,
-        [vendor_name, store_name, email, phone_number, hashedPassword, hashedPassword, gstin, pan_number, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image, shop_image, existingVendor.category || category, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails, society_id, resolvedSocName || area, validatedLatitude, validatedLongitude, vendor_id]
+        [finalVendorName, finalStoreName, email, phone_number, hashedPassword, hashedPassword, gstin, pan_number, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image, shop_image, existingVendor.category || resolvedCategory, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails, society_id, resolvedSocName || area, validatedLatitude, validatedLongitude, completionInfo.profile_completed, hasExplicitBusinessType, vendor_id]
       );
     } else {
       // Generate standardized Option B public_id (vnd@XXXX)
@@ -369,9 +409,9 @@ async function registerVendor(req, res) {
 
       // Insert new vendor record
       const vendorRes = await query(
-        `INSERT INTO vendors (society_id, area, vendor_name, public_id, gst_number, gstin, pan_number, phone_number, email, password, password_hash, store_name, category, shop_number, shop_no, address, location, city, state, pincode, logo, shop_image, description, account_number, bank_account_number, ifsc_code, bank_name, account_holder_name, bank_verification_status, payout_status, bank_details_updated_at, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, status, created_at, latitude, longitude) 
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?) RETURNING *`,
-        [society_id, resolvedSocName || area || vendorLocation || '', vendor_name, vendorPublicId, gstin, gstin, pan_number, phone_number, email || `${Date.now()}@vendor.inpinch`, hashedPassword, hashedPassword, store_name, category, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image || '', shop_image || '', defaultDesc, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails ? utcNow : null, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, utcNow, validatedLatitude, validatedLongitude]
+        `INSERT INTO vendors (society_id, area, vendor_name, owner_name, public_id, gst_number, gstin, pan_number, phone_number, email, password, password_hash, store_name, category, shop_number, shop_no, address, location, city, state, pincode, logo, shop_image, description, account_number, bank_account_number, ifsc_code, bank_name, account_holder_name, bank_verification_status, payout_status, bank_details_updated_at, upi_id, qr_code, whatsapp_number, accepted_payment_methods, vendor_type, can_add_items, profile_completed, business_type_selected, status, created_at, latitude, longitude) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?) RETURNING *`,
+        [society_id, resolvedSocName || area || vendorLocation || '', finalVendorName, finalVendorName, vendorPublicId, gstin, gstin, pan_number, phone_number, email, hashedPassword, hashedPassword, finalStoreName, resolvedCategory, shop_number, shop_number, address || shop_number || area || vendorLocation || '', vendorLocation || resolvedSocName || area || '', vendorCity, vendorState, vendorPincode, shop_image, shop_image, defaultDesc, account_number, account_number, ifsc_code, bank_name, account_holder_name, bankVerificationStatus, payoutStatus, hasBankDetails ? utcNow : null, upi_id, qr_code, finalWhatsapp, accepted_payment_methods, vendor_type, can_add_items, completionInfo.profile_completed, hasExplicitBusinessType, utcNow, validatedLatitude, validatedLongitude]
       );
       const newVendorRow = vendorRes.rows[0] || {};
       vendor_id = Number(newVendorRow.vendor_id || vendorRes.insertId);
@@ -424,7 +464,7 @@ async function registerVendor(req, res) {
       await query(
         `INSERT INTO users (user_id, public_id, name, email, phone, password_hash, society_id, society_name, flat, status)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`,
-        [`usr_v_${vendor_id}`, userPublicId, vendor_name, email || `vendor_${vendor_id}@inpinch.internal`, phone_number, hashedPassword, society_id, resolvedSocName || area || vendorLocation || 'General Area', shop_number || 'Merchant Store']
+        [`usr_v_${vendor_id}`, userPublicId, finalVendorName, email || `vendor_${vendor_id}@inpinch.internal`, phone_number, userPlaceholderHash, society_id, resolvedSocName || area || vendorLocation || 'General Area', shop_number || 'Merchant Store']
       ).catch(err => console.log('Auto user creation on vendor registration:', err.message));
     }
 
@@ -432,7 +472,7 @@ async function registerVendor(req, res) {
     const finalVendorRes = await query(`SELECT public_id FROM vendors WHERE vendor_id = ?`, [vendor_id]).catch(() => ({ rows: [] }));
     const finalPublicId = finalVendorRes.rows[0]?.public_id || ('vnd@' + String(vendor_id).padStart(4, '0'));
 
-    const authUser = { id: vendor_id, vendor_id, name: vendor_name, role: 'vendor', roles: ['vendor'], isVendor: true, isUser: false };
+    const authUser = { id: vendor_id, vendor_id, name: finalVendorName, role: 'vendor', roles: ['vendor'], isVendor: true, isUser: false };
     const tokens = generateTokens(authUser);
 
     // 1. Resolve configurable subscription plan for new merchant registration
@@ -516,6 +556,10 @@ async function registerVendor(req, res) {
       subscription_status: 'NONE',
       has_subscription: false,
       is_order_eligible: false,
+      profile_completed: completionInfo.profile_completed,
+      next_step: completionInfo.next_step,
+      missing_fields: completionInfo.missing_fields,
+      business_type_selected: hasExplicitBusinessType,
       plan: {
         plan_id: Number(selectedPlan.plan_id),
         plan_code: selectedPlan.plan_code,
@@ -536,9 +580,12 @@ async function registerVendor(req, res) {
         merchant_id: vendor_id,
         vendor_id,
         public_id: finalPublicId,
-        store_name,
-        merchant_name: vendor_name,
-        vendor_name,
+        store_name: finalStoreName,
+        merchant_name: finalVendorName,
+        vendor_name: finalVendorName,
+        owner_name: finalVendorName,
+        profile_completed: completionInfo.profile_completed,
+        next_step: completionInfo.next_step,
         status: registeredStatus,
         is_active: isAutoActivated,
         is_approved: isAutoActivated,
@@ -547,8 +594,13 @@ async function registerVendor(req, res) {
       vendor: {
         vendor_id,
         public_id: finalPublicId,
-        store_name,
-        vendor_name,
+        store_name: finalStoreName,
+        vendor_name: finalVendorName,
+        owner_name: finalVendorName,
+        profile_completed: completionInfo.profile_completed,
+        next_step: completionInfo.next_step,
+        missing_fields: completionInfo.missing_fields,
+        business_type_selected: hasExplicitBusinessType,
         society_id,
         societyId: society_id ? String(society_id) : '',
         society_name: resolvedSocName || area || '',
@@ -1481,6 +1533,7 @@ async function loginVendorWithOtp(req, res) {
       has_active_subscription: hasActiveSub,
       is_order_eligible: hasActiveSub,
       subscription_status: hasActiveSub ? 'ACTIVE' : 'INACTIVE',
+      ...vendorService.computeMerchantProfileCompletion(v),
       merchant: vendorOtpData,
       vendor: vendorOtpData
     });
@@ -1587,6 +1640,135 @@ async function verifyVendorOtp(req, res) {
   return otpController.verifyOtp(req, res);
 }
 
+/**
+ * GET /api/vendors/profile-completion & /api/vendors/:vendorId/profile-completion
+ * Returns deterministic profile completion status for an authenticated merchant.
+ */
+async function getProfileCompletionStatus(req, res) {
+  try {
+    const vendorId = req.params.vendorId || req.user?.vendor_id || req.user?.id;
+    if (!vendorId) {
+      return res.status(401).json({ success: false, error: 'Vendor authentication required.' });
+    }
+    const vRes = await query(`SELECT * FROM vendors WHERE vendor_id = ? OR CAST(vendor_id AS TEXT) = ? LIMIT 1`, [vendorId, String(vendorId)]);
+    if (!vRes.rows || vRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Merchant not found.' });
+    }
+    const v = vRes.rows[0];
+    const completion = vendorService.computeMerchantProfileCompletion(v);
+    return res.status(200).json({
+      success: true,
+      vendor_id: Number(v.vendor_id),
+      ...completion,
+      business_type_selected: v.business_type_selected !== false,
+      vendor_type: v.vendor_type || 'product',
+      category: v.category || null
+    });
+  } catch (err) {
+    console.error('Error fetching profile completion status:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch profile completion status.' });
+  }
+}
+
+/**
+ * GET /api/vendors/categories/suggestions?type=product|service
+ * Returns active categories and subcategories compatible with the selected selling type.
+ */
+async function getCategorySuggestions(req, res) {
+  try {
+    const rawType = String(req.query.type || req.query.vendor_type || req.query.selling_type || 'product').trim().toLowerCase();
+    const targetType = ['service', 'services', 'selling_services'].includes(rawType) ? 'service' : 'product';
+
+    const parentsRes = await query(
+      `SELECT category_id, name, slug, type, icon_url, image_url, display_order
+       FROM categories
+       WHERE parent_id IS NULL
+         AND is_active = TRUE
+         AND (LOWER(COALESCE(type, 'all')) = ? OR LOWER(COALESCE(type, 'all')) = 'all')
+       ORDER BY display_order ASC, name ASC`,
+      [targetType]
+    );
+
+    const subsRes = await query(
+      `SELECT category_id, name, slug, type, parent_id, display_order
+       FROM categories
+       WHERE parent_id IS NOT NULL AND is_active = TRUE
+       ORDER BY display_order ASC, name ASC`
+    ).catch(() => ({ rows: [] }));
+
+    const subsByParent = new Map();
+    for (const sub of subsRes.rows || []) {
+      const pid = Number(sub.parent_id);
+      if (!subsByParent.has(pid)) subsByParent.set(pid, []);
+      subsByParent.get(pid).push({
+        category_id: Number(sub.category_id),
+        name: sub.name,
+        slug: sub.slug,
+        type: sub.type || targetType
+      });
+    }
+
+    const categories = (parentsRes.rows || []).map(c => ({
+      category_id: Number(c.category_id),
+      name: c.name,
+      slug: c.slug,
+      type: c.type || targetType,
+      icon_url: c.icon_url || null,
+      image_url: c.image_url || null,
+      subcategories: subsByParent.get(Number(c.category_id)) || []
+    }));
+
+    return res.status(200).json({
+      success: true,
+      selling_type: targetType,
+      total: categories.length,
+      data: categories,
+      categories
+    });
+  } catch (err) {
+    console.error('Error fetching category suggestions:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch category suggestions.' });
+  }
+}
+
+/**
+ * PUT /api/vendors/business-type & /api/vendors/:vendorId/business-type
+ * Allows merchant to select Selling Items (product) or Selling Services (service) and compatible category.
+ */
+async function updateBusinessType(req, res) {
+  try {
+    const vendorId = req.params.vendorId || req.user?.vendor_id || req.user?.id;
+    if (!vendorId) {
+      return res.status(401).json({ success: false, error: 'Vendor authentication required.' });
+    }
+    const body = req.body || {};
+    const rawType = body.vendor_type ?? body.vendorType ?? body.business_type ?? body.selling_type ?? body.sellingType;
+    if (!rawType) {
+      return res.status(400).json({ success: false, error: 'vendor_type (product or service) is required.' });
+    }
+    const result = await vendorService.updateStoreSettings(vendorId, {
+      vendor_type: rawType,
+      ...(body.category !== undefined ? { category: body.category } : {}),
+      ...(body.category_id !== undefined ? { category_id: body.category_id } : {})
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Business type updated successfully.',
+      vendor_type: result.vendor.vendor_type,
+      can_add_items: result.vendor.can_add_items,
+      category: result.vendor.category,
+      profile_completed: result.profile_completed,
+      next_step: result.next_step,
+      missing_fields: result.missing_fields,
+      vendor: result.vendor
+    });
+  } catch (err) {
+    const msg = err.message || 'Failed to update business type.';
+    const isClientErr = msg.includes('locked') || msg.includes('not compatible') || msg.includes('Invalid');
+    return res.status(isClientErr ? 400 : 500).json({ success: false, error: msg });
+  }
+}
+
 module.exports = {
   registerVendor,
   getVendorStatus,
@@ -1605,6 +1787,9 @@ module.exports = {
   resetPassword,
   updateVendorPassword,
   checkCoverage,
-  getBankDetailsByIfsc
+  getBankDetailsByIfsc,
+  getProfileCompletionStatus,
+  getCategorySuggestions,
+  updateBusinessType
 };
 

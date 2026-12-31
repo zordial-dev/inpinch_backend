@@ -179,6 +179,41 @@ async function createEnquiry(req, res) {
             console.log(`ℹ️ [Enquiry Email] Merchant #${targetVendorId} has no registered email. Skipped email alert.`);
         }
 
+        // 3. Dispatch Non-Blocking WhatsApp Enquiry Confirmations (Customer & Merchant) with idempotency guard
+        if (!newEnquiry.customer_whatsapp_notified || !newEnquiry.merchant_whatsapp_notified) {
+            try {
+                const { sendEnquiryWhatsAppConfirmations } = require('../../services/whatsappService');
+                sendEnquiryWhatsAppConfirmations({
+                    enquiry_id,
+                    customer_phone: user_phone,
+                    customer_name: user_name,
+                    vendor_phone: vendor.whatsapp_number || vendor.phone_number,
+                    store_name: vendor.store_name || vendor.vendor_name,
+                    service_type,
+                    preferred_time,
+                    skipCustomer: Boolean(newEnquiry.customer_whatsapp_notified),
+                    skipMerchant: Boolean(newEnquiry.merchant_whatsapp_notified)
+                }).then(async (waRes) => {
+                    if (waRes?.customer?.sent) {
+                        await query(
+                            `UPDATE enquiries SET customer_whatsapp_notified = TRUE, customer_whatsapp_notified_at = CURRENT_TIMESTAMP WHERE enquiry_id = ?`,
+                            [enquiry_id]
+                        ).catch(() => {});
+                    }
+                    if (waRes?.merchant?.sent) {
+                        await query(
+                            `UPDATE enquiries SET merchant_whatsapp_notified = TRUE, merchant_whatsapp_notified_at = CURRENT_TIMESTAMP WHERE enquiry_id = ?`,
+                            [enquiry_id]
+                        ).catch(() => {});
+                    }
+                }).catch((waErr) => {
+                    console.warn(`[Enquiry WhatsApp Warning] Failed for enquiry #${enquiry_id}:`, waErr.message);
+                });
+            } catch (waErr) {
+                console.warn(`[Enquiry WhatsApp Error] Invocation failed:`, waErr.message);
+            }
+        }
+
                 // Build direct contact action URLs for resident response
         const cleanVendorPhone = (vendor.whatsapp_number || vendor.phone_number || '').replace(/[^0-9]/g, '');
         const whatsapp_link = cleanVendorPhone ? `https://wa.me/${cleanVendorPhone.length === 10 ? '91' + cleanVendorPhone : cleanVendorPhone}?text=${encodeURIComponent(`Hi ${vendor.store_name}, I have submitted a service request #${enquiry_id} for ${service_type}.`)}` : null;
