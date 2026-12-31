@@ -334,6 +334,8 @@ async function setupTablesPg() {
     `ALTER TABLE locations ADD COLUMN IF NOT EXISTS verification_status VARCHAR(30) DEFAULT 'verified'`,
     `ALTER TABLE locations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS owner_name VARCHAR(255)`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS banner_image TEXT`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS owner_photo TEXT`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS gstin VARCHAR(50)`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS opening_time VARCHAR(20) DEFAULT '08:00 AM'`,
     `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS closing_time VARCHAR(20) DEFAULT '10:00 PM'`,
@@ -560,6 +562,29 @@ async function setupTablesPg() {
   ];
 
   await Promise.all(columns.map(colSql => pgPool.query(colSql).catch(() => { })));
+
+  // Ensure user_favorites and user_recently_viewed tables
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS user_favorites (
+      favorite_id BIGSERIAL PRIMARY KEY,
+      user_id VARCHAR(100) NOT NULL,
+      item_type VARCHAR(20) NOT NULL CHECK (item_type IN ('product', 'service', 'store')),
+      target_id VARCHAR(100) NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, item_type, target_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_favorites_user_id ON user_favorites (user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_recently_viewed (
+      view_id BIGSERIAL PRIMARY KEY,
+      user_id VARCHAR(100) NOT NULL,
+      item_type VARCHAR(20) NOT NULL CHECK (item_type IN ('product', 'service', 'store')),
+      target_id VARCHAR(100) NOT NULL,
+      viewed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, item_type, target_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_recently_viewed_user_id ON user_recently_viewed (user_id, viewed_at DESC);
+  `).catch(() => {});
 
   // Ensure locations table
   await pgPool.query(`

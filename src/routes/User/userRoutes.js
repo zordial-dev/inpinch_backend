@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const usersController = require('../../controllers/User/usersController');
+const userFeaturesController = require('../../controllers/User/userFeaturesController');
 const otpController = require('../../controllers/otpController');
 
 const { authenticateToken, requireUser, requireUserOwner } = require('../../middleware/auth');
@@ -95,6 +96,16 @@ router.get('/:userId/enquiries', authenticateToken, requireUserOwner, enquiryCon
 router.post('/tickets', authenticateToken, requireUser, supportController.createCustomerTicket);
 router.get('/tickets', authenticateToken, requireUser, supportController.getUserTickets);
 router.post(['/tickets/:ticketId/reply', '/tickets/:id/reply'], authenticateToken, requireUser, supportController.userReplyToTicket);
+
+// B6. Customer Favorites & Recently Viewed (user-app)
+router.post('/favorites', authenticateToken, requireUser, userFeaturesController.addFavorite);
+router.get('/favorites/check', authenticateToken, requireUser, userFeaturesController.checkFavorite);
+router.get('/favorites', authenticateToken, requireUser, userFeaturesController.listFavorites);
+router.delete('/favorites/:favoriteId', authenticateToken, requireUser, userFeaturesController.removeFavorite);
+router.delete('/favorites', authenticateToken, requireUser, userFeaturesController.removeFavorite);
+
+router.post('/recently-viewed', authenticateToken, requireUser, userFeaturesController.trackRecentlyViewed);
+router.get('/recently-viewed', authenticateToken, requireUser, userFeaturesController.listRecentlyViewed);
 
 module.exports = router;
 
