@@ -290,30 +290,13 @@ async function addItem(req, res) {
         const avail = (is_available === false || is_available === 0 || is_available === 'false' || is_available === '0') ? 0 : 1;
         const candidateImg = uploadedUrl !== null ? uploadedUrl : rawImg;
 
-        // Mandatory product image validation for new items
-        if (!candidateImg || typeof candidateImg !== 'string' || !candidateImg.trim()) {
-            return res.status(400).json({
-                success: false,
-                error: 'Product image is required.',
-                message: 'Product image is required.',
-                code: 'VALIDATION_ERROR',
-                errors: {
-                    image_url: 'Product image is required.'
-                }
-            });
-        }
-
-        const normalizedImg = await resolveImageUrl(candidateImg, null);
-        if (!normalizedImg || normalizedImg === DEFAULT_PRODUCT_SERVICE_IMAGE) {
-            return res.status(400).json({
-                success: false,
-                error: 'Product image is required.',
-                message: 'Product image is required.',
-                code: 'VALIDATION_ERROR',
-                errors: {
-                    image_url: 'Product image is required.'
-                }
-            });
+        // Product image is optional on item creation: resolve when provided, otherwise leave null
+        let normalizedImg = null;
+        if (candidateImg && typeof candidateImg === 'string' && candidateImg.trim()) {
+            const resolved = await resolveImageUrl(candidateImg, null);
+            if (resolved && resolved !== DEFAULT_PRODUCT_SERVICE_IMAGE) {
+                normalizedImg = resolved;
+            }
         }
 
         const merchantRegisteredCat = vendorCheck.rows?.[0]?.category;
@@ -661,14 +644,23 @@ async function toggleAvailability(req, res) {
 async function updateSettings(req, res) {
     try {
         const vendorId = req.params.vendorId || req.params.id || req.user?.vendor_id || req.user?.id;
-        const file = req.file || (req.files && req.files.length > 0 ? req.files[0] : null);
-        if (file) {
+        const files = Array.isArray(req.files) && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
+        if (files.length > 0) {
             const baseUrl = getBaseUrl(req);
-            const uploadedUrl = `${baseUrl}/uploads/${file.filename}`;
             req.body = req.body || {};
-            req.body.logo = uploadedUrl;
-            req.body.logo_url = uploadedUrl;
-            req.body.shop_image = uploadedUrl;
+            for (const f of files) {
+                const uploadedUrl = `${baseUrl}/uploads/${f.filename}`;
+                const field = String(f.fieldname || '').toLowerCase();
+                if (field.includes('banner')) {
+                    req.body.banner_image = uploadedUrl;
+                } else if (field.includes('owner')) {
+                    req.body.owner_photo = uploadedUrl;
+                } else {
+                    req.body.logo = uploadedUrl;
+                    req.body.logo_url = uploadedUrl;
+                    req.body.shop_image = uploadedUrl;
+                }
+            }
         }
         const result = await vendorService.updateStoreSettings(vendorId, req.body);
         res.status(200).json({
@@ -677,6 +669,8 @@ async function updateSettings(req, res) {
             logo: result.logo,
             logo_url: result.logo,
             shop_image: result.logo,
+            banner_image: result.banner_image || null,
+            owner_photo: result.owner_photo || null,
             vendor: result.vendor,
             data: result.vendor
         });

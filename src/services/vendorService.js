@@ -207,6 +207,10 @@ class VendorService {
     if (vendor.logo) vendor.logo = normalizeImageUrl(vendor.logo);
     if (vendor.shop_image) vendor.shop_image = normalizeImageUrl(vendor.shop_image);
     vendor.logo_url = vendor.logo || vendor.shop_image || null;
+    vendor.banner_image = vendor.banner_image ? normalizeImageUrl(vendor.banner_image) : null;
+    vendor.shop_banner = vendor.banner_image;
+    vendor.owner_photo = vendor.owner_photo ? normalizeImageUrl(vendor.owner_photo) : null;
+    vendor.owner_image = vendor.owner_photo;
 
     const latestSub = subRes.rows && subRes.rows[0] ? subRes.rows[0] : null;
     let daysRemaining = 0;
@@ -320,6 +324,8 @@ class VendorService {
       address, location_address, area, city, state, pincode, location,
       bank_name, account_number, bank_account_number, ifsc_code, ifsc, ifscCode, account_holder_name,
       whatsapp_number, shop_number, shop_no, category, vendor_type, location_type,
+      banner_image, banner_url, shop_banner, store_banner,
+      owner_photo, owner_image, owner_avatar,
       is_global_coverage, delivery_radius_km, selected_zones, upi_id, qr_code, qr_code_url
     } = settings;
 
@@ -469,6 +475,10 @@ class VendorService {
 
     const candidateLogo = logo || logo_url || store_logo || shop_image || image_url || image || photo || avatar || avatar_url;
     let logoUrl = candidateLogo && typeof candidateLogo === 'string' && candidateLogo.trim() !== '' ? candidateLogo.trim() : null;
+    const candidateBanner = banner_image || banner_url || shop_banner || store_banner;
+    const bannerUrl = candidateBanner && typeof candidateBanner === 'string' && candidateBanner.trim() !== '' ? candidateBanner.trim() : '';
+    const candidateOwnerPhoto = owner_photo || owner_image || owner_avatar;
+    const ownerPhotoUrl = candidateOwnerPhoto && typeof candidateOwnerPhoto === 'string' && candidateOwnerPhoto.trim() !== '' ? candidateOwnerPhoto.trim() : '';
 
     // Upgrade insecure Render URLs to HTTPS
     if (logoUrl && typeof logoUrl === 'string' && logoUrl.startsWith('http://') && logoUrl.includes('onrender.com')) {
@@ -514,6 +524,8 @@ class VendorService {
            email = COALESCE(NULLIF(?, ''), email),
            logo = COALESCE(NULLIF(?, ''), logo),
            shop_image = COALESCE(NULLIF(?, ''), shop_image, logo),
+           banner_image = COALESCE(NULLIF(?, ''), banner_image),
+           owner_photo = COALESCE(NULLIF(?, ''), owner_photo),
            description = COALESCE(NULLIF(?, ''), description),
            phone_number = COALESCE(NULLIF(?, ''), phone_number),
            whatsapp_number = COALESCE(NULLIF(?, ''), whatsapp_number),
@@ -557,6 +569,8 @@ class VendorService {
         finalEmail,
         logoUrl || '',
         logoUrl || '',
+        bannerUrl,
+        ownerPhotoUrl,
         description !== undefined ? String(description).trim() : '',
         finalPhone,
         finalWhatsappNumber,
@@ -621,7 +635,17 @@ class VendorService {
     updatedVendor.account_number = maskAccountNumber(updatedVendor.account_number);
     updatedVendor.bank_account_number = updatedVendor.account_number;
 
-    return { logo: finalLogo, vendor: updatedVendor };
+    updatedVendor.banner_image = updatedVendor.banner_image ? normalizeImageUrl(updatedVendor.banner_image) : null;
+    updatedVendor.shop_banner = updatedVendor.banner_image;
+    updatedVendor.owner_photo = updatedVendor.owner_photo ? normalizeImageUrl(updatedVendor.owner_photo) : null;
+    updatedVendor.owner_image = updatedVendor.owner_photo;
+
+    return {
+      logo: finalLogo,
+      banner_image: updatedVendor.banner_image,
+      owner_photo: updatedVendor.owner_photo,
+      vendor: updatedVendor
+    };
   }
 
   /**
