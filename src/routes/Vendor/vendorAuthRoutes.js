@@ -152,6 +152,13 @@ router.post(['/verify-otp', '/otp-verify'], (req, res, next) => {
 });
 router.post('/reset-password', validateRequest(resetPasswordSchema), vendorAuthController.resetPassword);
 
+// 6th Jan Onboarding: Profile Completion, Selling Type & Category Suggestions
+router.get('/categories/suggestions', vendorAuthController.getCategorySuggestions);
+router.get('/profile-completion', authenticateToken, requireVendor, vendorAuthController.getProfileCompletionStatus);
+router.get('/:vendorId/profile-completion', authenticateToken, requireVendorOwner, vendorAuthController.getProfileCompletionStatus);
+router.put('/business-type', authenticateToken, requireVendor, vendorAuthController.updateBusinessType);
+router.put('/:vendorId/business-type', authenticateToken, requireVendorOwner, vendorAuthController.updateBusinessType);
+
 // FCM / Push Token Static Endpoints (Vendor Only)
 router.post('/push-token', authenticateToken, requireVendor, vendorPanelController.registerFcmToken);
 router.delete('/push-token', authenticateToken, requireVendor, vendorPanelController.deleteFcmToken);

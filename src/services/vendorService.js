@@ -211,6 +211,12 @@ class VendorService {
     vendor.shop_banner = vendor.banner_image;
     vendor.owner_photo = vendor.owner_photo ? normalizeImageUrl(vendor.owner_photo) : null;
     vendor.owner_image = vendor.owner_photo;
+    vendor.owner_phone = vendor.owner_phone || vendor.phone_number || '';
+    const completion = this.computeMerchantProfileCompletion(vendor);
+    vendor.profile_completed = completion.profile_completed;
+    vendor.next_step = completion.next_step;
+    vendor.missing_fields = completion.missing_fields;
+    vendor.business_type_selected = vendor.business_type_selected !== false;
 
     const latestSub = subRes.rows && subRes.rows[0] ? subRes.rows[0] : null;
     let daysRemaining = 0;
@@ -325,7 +331,7 @@ class VendorService {
       bank_name, account_number, bank_account_number, ifsc_code, ifsc, ifscCode, account_holder_name,
       whatsapp_number, shop_number, shop_no, category, vendor_type, location_type,
       banner_image, banner_url, shop_banner, store_banner,
-      owner_photo, owner_image, owner_avatar,
+      owner_photo, owner_image, owner_avatar, owner_phone, owner_contact,
       is_global_coverage, delivery_radius_km, selected_zones, upi_id, qr_code, qr_code_url
     } = settings;
 
@@ -383,23 +389,38 @@ class VendorService {
     const currentRes = await query(`SELECT * FROM vendors WHERE vendor_id = ? OR public_id = ?`, [numId, rawIdStr]);
     const currentVendor = currentRes.rows && currentRes.rows.length > 0 ? currentRes.rows[0] : {};
 
-    // 1. Permanent Merchant Type Lock: cannot be changed after registration
-    const requestedVendorType = vendor_type ?? settings.vendorType ?? settings.merchant_type ?? settings.merchantType;
+    // 1. Permanent Merchant Type Lock once business_type_selected is true (if not yet selected, allow initial selection)
+    const requestedVendorType = vendor_type ?? settings.vendorType ?? settings.merchant_type ?? settings.merchantType ?? settings.selling_type ?? settings.sellingType;
+    let resolvedVendorTypeToSave = '';
+    let resolvedCanAddItems = null;
+    let markBusinessTypeSelected = false;
     if (requestedVendorType !== undefined && requestedVendorType !== null && String(requestedVendorType).trim() !== '') {
-      const incomingType = String(requestedVendorType).trim().toLowerCase();
+      let incomingType = String(requestedVendorType).trim().toLowerCase();
+      if (['items', 'selling_items', 'products', 'product'].includes(incomingType)) incomingType = 'product';
+      else if (['services', 'selling_services', 'service'].includes(incomingType)) incomingType = 'service';
+
+      if (!['product', 'service'].includes(incomingType)) {
+        throw new Error('Invalid merchant type. Must be "product" (Selling Items) or "service" (Selling Services).');
+      }
+
       const currentType = String(currentVendor.vendor_type || 'product').trim().toLowerCase();
-      if (incomingType !== currentType) {
+      const alreadyLocked = currentVendor.business_type_selected !== false;
+      if (alreadyLocked && incomingType !== currentType) {
         throw new Error('Merchant type is permanently locked and cannot be changed after registration.');
       }
+      resolvedVendorTypeToSave = incomingType;
+      resolvedCanAddItems = incomingType === 'product';
+      markBusinessTypeSelected = true;
     }
 
     // 2. Allow Business Category Changes when valid, active, and compatible with Merchant Type
+    const effectiveVendorType = resolvedVendorTypeToSave || currentVendor.vendor_type || 'product';
     const rawCategoryInput = category !== undefined ? category : (settings.category_id ?? settings.categoryId ?? settings.business_category ?? settings.businessCategory);
     let resolvedCategoryToSave = '';
     if (rawCategoryInput !== undefined && rawCategoryInput !== null && String(rawCategoryInput).trim() !== '') {
       resolvedCategoryToSave = await this.validateAndResolveCategoryForMerchant(
         rawCategoryInput,
-        currentVendor.vendor_type || 'product'
+        effectiveVendorType
       );
     }
 
@@ -521,6 +542,7 @@ class VendorService {
        SET store_name = COALESCE(NULLIF(?, ''), store_name),
            vendor_name = COALESCE(NULLIF(?, ''), vendor_name),
            owner_name = COALESCE(NULLIF(?, ''), owner_name, vendor_name),
+           owner_phone = COALESCE(NULLIF(?, ''), owner_phone),
            email = COALESCE(NULLIF(?, ''), email),
            logo = COALESCE(NULLIF(?, ''), logo),
            shop_image = COALESCE(NULLIF(?, ''), shop_image, logo),
@@ -542,6 +564,9 @@ class VendorService {
            shop_number = COALESCE(NULLIF(?, ''), shop_number),
            shop_no = COALESCE(NULLIF(?, ''), shop_no, shop_number),
            category = COALESCE(NULLIF(?, ''), category),
+           vendor_type = COALESCE(NULLIF(?, ''), vendor_type),
+           can_add_items = COALESCE(?, can_add_items),
+           business_type_selected = CASE WHEN ? THEN TRUE ELSE business_type_selected END,
            bank_name = COALESCE(NULLIF(?, ''), bank_name),
            account_number = COALESCE(NULLIF(?, ''), account_number),
            bank_account_number = COALESCE(NULLIF(?, ''), bank_account_number, account_number),
@@ -566,6 +591,7 @@ class VendorService {
         store_name ? String(store_name).trim() : '',
         finalVendorName,
         finalVendorName,
+        String(owner_phone || owner_contact || '').trim(),
         finalEmail,
         logoUrl || '',
         logoUrl || '',
@@ -587,6 +613,9 @@ class VendorService {
         finalShopNumber,
         finalShopNumber,
         resolvedCategoryToSave || '',
+        resolvedVendorTypeToSave,
+        resolvedCanAddItems,
+        markBusinessTypeSelected,
         finalBankName,
         finalAccountNumber,
         finalAccountNumber,
@@ -639,12 +668,55 @@ class VendorService {
     updatedVendor.shop_banner = updatedVendor.banner_image;
     updatedVendor.owner_photo = updatedVendor.owner_photo ? normalizeImageUrl(updatedVendor.owner_photo) : null;
     updatedVendor.owner_image = updatedVendor.owner_photo;
+    updatedVendor.owner_phone = updatedVendor.owner_phone || updatedVendor.phone_number || '';
+
+    const completion = this.computeMerchantProfileCompletion(updatedVendor);
+    updatedVendor.profile_completed = completion.profile_completed;
+    updatedVendor.next_step = completion.next_step;
+    updatedVendor.missing_fields = completion.missing_fields;
+    if (currentVendor && currentVendor.vendor_id) {
+      await query(
+        `UPDATE vendors SET profile_completed = ? WHERE vendor_id = ?`,
+        [completion.profile_completed, currentVendor.vendor_id]
+      ).catch(() => {});
+    }
 
     return {
       logo: finalLogo,
       banner_image: updatedVendor.banner_image,
       owner_photo: updatedVendor.owner_photo,
+      profile_completed: completion.profile_completed,
+      next_step: completion.next_step,
+      missing_fields: completion.missing_fields,
       vendor: updatedVendor
+    };
+  }
+
+  /**
+   * Computes deterministic profile completion status for a merchant record.
+   */
+  computeMerchantProfileCompletion(vendor = {}) {
+    const missing_fields = [];
+    const storeName = String(vendor.store_name || '').trim();
+    const ownerName = String(vendor.owner_name || vendor.vendor_name || '').trim();
+    const phone = String(vendor.phone_number || '').trim();
+    const city = String(vendor.city || '').trim();
+    const hasSocietyOrArea = Boolean(vendor.society_id) || (Boolean(String(vendor.area || vendor.location || '').trim()) && Boolean(String(vendor.pincode || '').trim()));
+    const category = String(vendor.category || '').trim();
+
+    if (!storeName || storeName === 'My Store') missing_fields.push('store_name');
+    if (!ownerName || ownerName === 'Merchant') missing_fields.push('owner_name');
+    if (!phone) missing_fields.push('phone_number');
+    if (!city) missing_fields.push('city');
+    if (!hasSocietyOrArea) missing_fields.push('society_id');
+    if (vendor.business_type_selected === false) missing_fields.push('vendor_type');
+    if (!category || category.toLowerCase() === 'general') missing_fields.push('category');
+
+    const profile_completed = missing_fields.length === 0;
+    return {
+      profile_completed,
+      next_step: profile_completed ? null : 'complete_profile',
+      missing_fields
     };
   }
 

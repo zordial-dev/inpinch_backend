@@ -717,12 +717,105 @@ function formatWhatsAppErrorResponse(error) {
   };
 }
 
+/**
+ * Dispatches WhatsApp confirmation notifications for a newly created service enquiry
+ * to both Customer and Merchant when Zordial Connect / Meta enquiry templates are configured.
+ * Safely skips (without throwing) when external Zordial Connect credentials or templates are absent.
+ */
+async function sendEnquiryWhatsAppConfirmations({
+  enquiry_id,
+  customer_phone,
+  customer_name,
+  vendor_phone,
+  store_name,
+  service_type,
+  preferred_time,
+  skipCustomer = false,
+  skipMerchant = false
+}, options = {}) {
+  const customerTemplate = process.env.WHATSAPP_TEMPLATE_ENQUIRY_CUSTOMER || '';
+  const merchantTemplate = process.env.WHATSAPP_TEMPLATE_ENQUIRY_MERCHANT || '';
+  const zordialConfigured = Boolean(process.env.ZORDIAL_CONNECT_API_URL && process.env.ZORDIAL_CONNECT_API_KEY);
+  const config = getConfig();
+
+  const result = {
+    customer: { sent: false, skipped: false, reason: null },
+    merchant: { sent: false, skipped: false, reason: null }
+  };
+
+  if (!zordialConfigured && (!config.accessToken || (!customerTemplate && !merchantTemplate))) {
+    const reason = 'ZORDIAL_CONNECT_NOT_CONFIGURED';
+    console.log(`[WhatsApp Enquiry #${enquiry_id}] Skipped: Zordial Connect credentials / approved enquiry templates are not configured.`);
+    result.customer = { sent: false, skipped: true, reason };
+    result.merchant = { sent: false, skipped: true, reason };
+    return result;
+  }
+
+  // 1. Customer confirmation
+  if (!skipCustomer) {
+    const cleanCust = normalizeWhatsAppPhone(customer_phone);
+    if (!cleanCust || cleanCust.length < 10) {
+      result.customer = { sent: false, skipped: true, reason: 'INVALID_CUSTOMER_PHONE' };
+    } else if (!customerTemplate) {
+      result.customer = { sent: false, skipped: true, reason: 'CUSTOMER_TEMPLATE_NOT_CONFIGURED' };
+    } else {
+      try {
+        const components = [{
+          type: 'body',
+          parameters: [
+            { type: 'text', text: String(customer_name || 'Customer') },
+            { type: 'text', text: `#${enquiry_id}` },
+            { type: 'text', text: String(store_name || 'Merchant') },
+            { type: 'text', text: String(service_type || 'Service Request') }
+          ]
+        }];
+        const res = await sendWhatsAppTemplate(customer_phone, customerTemplate, components, options);
+        result.customer = { sent: true, messageId: res.messageId || null };
+      } catch (err) {
+        console.error(`[WhatsApp Enquiry #${enquiry_id}] Customer notification failed:`, err.message);
+        result.customer = { sent: false, error: err.message };
+      }
+    }
+  }
+
+  // 2. Merchant notification
+  if (!skipMerchant) {
+    const cleanVend = normalizeWhatsAppPhone(vendor_phone);
+    if (!cleanVend || cleanVend.length < 10) {
+      result.merchant = { sent: false, skipped: true, reason: 'INVALID_MERCHANT_PHONE' };
+    } else if (!merchantTemplate) {
+      result.merchant = { sent: false, skipped: true, reason: 'MERCHANT_TEMPLATE_NOT_CONFIGURED' };
+    } else {
+      try {
+        const components = [{
+          type: 'body',
+          parameters: [
+            { type: 'text', text: String(store_name || 'Merchant') },
+            { type: 'text', text: `#${enquiry_id}` },
+            { type: 'text', text: String(customer_name || 'Customer') },
+            { type: 'text', text: String(service_type || 'Service Request') },
+            { type: 'text', text: String(preferred_time || 'As soon as possible') }
+          ]
+        }];
+        const res = await sendWhatsAppTemplate(vendor_phone, merchantTemplate, components, options);
+        result.merchant = { sent: true, messageId: res.messageId || null };
+      } catch (err) {
+        console.error(`[WhatsApp Enquiry #${enquiry_id}] Merchant notification failed:`, err.message);
+        result.merchant = { sent: false, error: err.message };
+      }
+    }
+  }
+
+  return result;
+}
+
 module.exports = {
   sendWhatsAppOtp,
   sendWhatsAppTemplate,
   sendPaymentSuccessCustomerWhatsApp,
   sendOrderReceivedCustomerWhatsApp,
   sendSubscriptionExpiryMerchantWhatsApp,
+  sendEnquiryWhatsAppConfirmations,
   isSubscriptionExpiryTemplateApproved,
   getActiveTemplateNames,
   normalizeWhatsAppPhone,
